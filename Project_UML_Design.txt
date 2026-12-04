@@ -1,6 +1,12 @@
 @startuml
+title Board Game Framework & XO Game UML Class Diagram 
+
 skinparam classAttributeIconSize 0
 skinparam linetype ortho
+skinparam shadowing flase 
+skinparam roundcorner 8
+skinparam nodesep 65
+skinparam ranksep 65
 
 package "BoardGame_Framework (namespace bgf)" #F8F9FA {
 
