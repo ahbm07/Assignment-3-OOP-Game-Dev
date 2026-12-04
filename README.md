@@ -30,4 +30,3 @@ A modular, extensible C++ board game suite developed for **CS213: Object-Oriente
 ## Team & Academic Integrity
 * **Course:** CS213 – Programming II (2026–2027, First Semester)[cite: 1]
 * **Instructor:** Dr. Mohammad El-Ramly[cite: 1]
-* *Note: This repository is kept **private** in compliance with FCAI-CU academic integrity guidelines[cite: 3].*
