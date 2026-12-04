@@ -1,4 +1,3 @@
-
 # CS213 Board Game Suite — Modular OOP C++ Framework
 
 A modular, extensible C++ board game suite developed for **CS213: Object-Oriented Programming** (Faculty of Computing and Artificial Intelligence, Cairo University)[cite: 1, 3]. Built strictly around the **Open/Closed Principle (OCP)**, all 11 games extend the core `bgf` (`BoardGame_Framework.h`) abstractions without modifying a single line of the base framework[cite: 3, 4].
@@ -31,4 +30,4 @@ A modular, extensible C++ board game suite developed for **CS213: Object-Oriente
 ## Team & Academic Integrity
 * **Course:** CS213 – Programming II (2026–2027, First Semester)[cite: 1]
 * **Instructor:** Dr. Mohammad El-Ramly[cite: 1]
-
+* *Note: This repository is kept **private** in compliance with FCAI-CU academic integrity guidelines[cite: 3].*
