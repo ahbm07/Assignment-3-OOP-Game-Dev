@@ -1,0 +1,179 @@
+@startuml
+skinparam classAttributeIconSize 0
+skinparam linetype ortho
+
+package "BoardGame_Framework (namespace bgf)" #F8F9FA {
+
+    enum PlayerType {
+        HUMAN
+        RANDOM
+        AI
+    }
+
+    enum GameStatus {
+        IN_PROGRESS
+        WIN
+        LOSE
+        DRAW
+    }
+
+    abstract class "Board<T>" as Board {
+        # rows : int
+        # columns : int
+        # board : vector<vector<T>>
+        # n_moves : int = 0
+        --
+        + Board(rows : int, columns : int, blank : T)
+        + virtual ~Board()
+        + {abstract} update_board(move : Move<T>) : bool
+        + {abstract} is_win(player : Player<T>) : bool
+        + virtual is_lose(player : Player<T>) : bool
+        + {abstract} is_draw(player : Player<T>) : bool
+        + virtual game_is_over(player : Player<T>) : bool
+        + virtual undo_move(move : Move<T>) : bool
+        + virtual clone() : unique_ptr<Board<T>>
+        + virtual get_valid_moves(symbol : T) : vector<Move<T>>
+        + virtual get_display_matrix() : vector<vector<T>>
+        + get_board_matrix() : vector<vector<T>>
+        + get_rows() : int
+        + get_columns() : int
+        + get_n_moves() : int
+        + get_cell(x : int, y : int) : T
+        + in_bounds(x : int, y : int) : bool
+    }
+
+    class "Move<T>" as Move {
+        # x : int
+        # y : int
+        # symbol : T
+        # origin : optional<pair<int, int>>
+        --
+        + Move(x : int, y : int, symbol : T)
+        + Move(x : int, y : int, symbol : T, from_x : int, from_y : int)
+        + Move(x : int, y : int, symbol : T, origin : optional<pair<int, int>>)
+        + virtual ~Move()
+        + get_x() : int
+        + get_y() : int
+        + get_symbol() : T
+        + has_origin() : bool
+        + get_origin() : optional<pair<int, int>>
+        + get_from_x() : optional<int>
+        + get_from_y() : optional<int>
+    }
+
+    class "Player<T>" as Player {
+        # name : string
+        # symbol : T
+        # type : PlayerType
+        # boardPtr : const Board<T>* = nullptr
+        --
+        + Player(name : string, symbol : T, type : PlayerType)
+        + virtual ~Player()
+        + get_name() : string
+        + get_symbol() : T
+        + get_type() : PlayerType
+        + set_board_ptr(b : const Board<T>*) : void
+        + get_board_ptr() : const Board<T>*
+        + virtual choose_move() : optional<Move<T>>
+    }
+
+    class "RandomPlayer<T>" as RandomPlayer {
+        - rng : mt19937
+        --
+        + RandomPlayer(name : string, symbol : T)
+        + choose_move() : optional<Move<T>>
+    }
+
+    abstract class "UI<T>" as UI {
+        + virtual ~UI()
+        + {abstract} display_message(message : string) : void
+        + {abstract} display_board_matrix(matrix : vector<vector<T>>) : void
+        + {abstract} setup_players() : array<shared_ptr<Player<T>>, 2>
+        + {abstract} get_human_move(player : Player<T>) : optional<Move<T>>
+    }
+
+    class "ConsoleUI<T>" as ConsoleUI {
+        # cell_width : int
+        --
+        # prompt_player_name(label : string) : string
+        # prompt_player_type(label : string) : PlayerType
+        + ConsoleUI(width : int = 3)
+        + display_message(message : string) : void
+        + display_board_matrix(matrix : vector<vector<T>>) : void
+    }
+
+    class "GameEngine<T>" as GameEngine {
+        - boardPtr : shared_ptr<Board<T>>
+        - players : array<shared_ptr<Player<T>>, 2>
+        - ui : shared_ptr<UI<T>>
+        - current_turn : int = 0
+        - status : GameStatus
+        - status_message : string
+        --
+        + GameEngine(b : shared_ptr<Board<T>>, p : array<shared_ptr<Player<T>>, 2>, u : shared_ptr<UI<T>> = nullptr)
+        + get_board() : const Board<T>&
+        + get_current_player() : const Player<T>&
+        + get_status() : GameStatus
+        + get_status_message() : string
+        + submit_move(move : Move<T>) : bool
+        + step_ai() : bool
+        + run() : void
+    }
+
+    GameEngine --> Board : manages
+    GameEngine --> Player : manages
+    GameEngine --> UI : manages (Console)
+    GameEngine --> GameStatus : tracks
+    GameEngine ..> Move : passes
+    Player --> Board : observes
+    Player --> PlayerType : has type
+    RandomPlayer --|> Player
+    ConsoleUI --|> UI
+}
+
+package "X-O Extension (XO_Game)" #EBF5FB {
+    class XOBoard {
+        - {static} BLANK : char = ' '
+        --
+        + XOBoard()
+        + update_board(move : Move<char>) : bool
+        + undo_move(move : Move<char>) : bool
+        + is_win(player : Player<char>) : bool
+        + is_draw(player : Player<char>) : bool
+        + clone() : unique_ptr<Board<char>>
+        + get_valid_moves(symbol : char) : vector<Move<char>>
+    }
+
+    class XOMinimaxPlayer {
+        - opponent_symbol() : char
+        - minimax(sim_board : Board<char>&, depth : int, is_maximizing : bool) : int
+        --
+        + XOMinimaxPlayer(name : string, symbol : char)
+        + choose_move() : optional<Move<char>>
+    }
+
+    class XOConsoleUI {
+        + XOConsoleUI()
+        + setup_players() : array<shared_ptr<Player<char>>, 2>
+        + get_human_move(player : Player<char>) : optional<Move<char>>
+    }
+
+    XOBoard --|> Board
+    XOMinimaxPlayer --|> Player
+    XOConsoleUI --|> ConsoleUI
+}
+
+package "Entry Points" #FEF9E7 {
+    class "main.cpp" as Main << (F, #FF7700) file >>
+    class "XO-Windows.cpp" as WinMain << (F, #FF7700) file >>
+
+    Main ..> GameEngine : calls run()
+    Main ..> XOBoard
+    Main ..> XOMinimaxPlayer
+    Main ..> XOConsoleUI
+
+    WinMain ..> GameEngine : calls submit_move() / step_ai()
+    WinMain ..> XOBoard
+    WinMain ..> XOMinimaxPlayer
+}
+@enduml
