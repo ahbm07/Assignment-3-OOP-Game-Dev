@@ -5,14 +5,17 @@
 #include <memory>
 #include <optional>
 
+
+
+
 namespace bgf {
 
-    class NumericalUI : public ConsoleUI<int> {
+    class NumericalUI : public ConsoleUI<char> {
     public:
-        NumericalUI() : ConsoleUI<int>(3) {}
+        NumericalUI() : ConsoleUI<char>(3) {}
 
-        std::array<std::shared_ptr<Player<int>>, 2> setup_players() override;
-        std::optional<Move<int>> get_human_move(const Player<int>& player) override;
+        std::array<std::shared_ptr<Player<char>>, 2> setup_players() override;
+        std::optional<Move<char>> get_human_move(const Player<char>& player) override;
     };
 
-} // namespace bgf#pragma once
+}
