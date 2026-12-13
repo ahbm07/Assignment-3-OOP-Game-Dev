@@ -23,6 +23,16 @@ void play_mxo() {
     game.run();
 }
 
+void play_4xo() {
+    auto ui = std::make_shared<FourInARowUI>();
+    auto board = std::make_shared<bgf::FourInARowBoard>();
+    auto players = ui->setup_players();
+    bgf::GameEngine<char> game(board, players, ui);
+    game.run();
+    ui->display_board_matrix(board->get_board_matrix());
+    return 0;
+}
+
 
 
 int main() {
@@ -32,6 +42,7 @@ int main() {
             << "==============================\n"
                 << "1. Numerical X-O (3x3)\n"
                 << "2. Memory X-O (3x3)\n"
+                <<"3. 4*4 X-0 (4x4)\n"
             << "0. Exit\n"
             << "Choose a game: ";
 
@@ -50,6 +61,9 @@ int main() {
                 break;
             case 2:
                 play_mxo();
+                break;
+            case 3:
+                play_4xo();
                 break;
             default:
                 std::cout << "Invalid choice. Try again.\n";
