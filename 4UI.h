@@ -11,10 +11,14 @@
 
 class FourInARowUI : public bgf::ConsoleUI<char> {
 private:
-    std::shared_ptr<bgf::Player<char>> make_player(const std::string& name, char symbol, bgf::PlayerType type) {
-        if (type == bgf::PlayerType::HUMAN)
-            return std::make_shared<bgf::Player<char>>(name, symbol, bgf::PlayerType::HUMAN);
-        return std::make_shared<bgf::RandomPlayer<char>>(name, symbol);
+    bgf::PlayerType prompt_available_player_type(const std::string& label) {
+        while (true) {
+            bgf::PlayerType type = prompt_player_type(label);
+            if (type != bgf::PlayerType::AI)
+                return type;
+
+            std::cout << "smart ai not avaliable\n";
+        }
     }
 
 public:
