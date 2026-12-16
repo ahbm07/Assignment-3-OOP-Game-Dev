@@ -56,6 +56,15 @@ void play_5x5() {
     game.run();
 }
 
+void play_word_xo() {
+    auto ui = std::make_shared<WordTicTacToeUI>();
+    auto board = std::make_shared<WordTicTacToeBoard>();
+    auto players = ui->setup_players();
+
+    bgf::GameEngine<char> game(board, players, ui);
+    game.run();
+}
+
 
 int main() {
     while (true) {
@@ -67,6 +76,7 @@ int main() {
                 <<"3. 4*4 X-0 (4x4)\n"
                 <<"4. Pyramid X-O\n"
                 <<"5. 5x5 X-O\n"
+                <<"6. Word X-O\n"
             << "0. Exit\n"
             << "Choose a game: ";
 
