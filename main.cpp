@@ -5,7 +5,9 @@
 #include "NumericalBoard.h"
 #include "4UI.h"
 #include "4Board.h"
-#include "FiveByFiveGame.h
+#include "FiveByFiveGame.h"
+#include "ObstacleBoard.h"
+#include "ObstacleUI.h"
 #include <iostream>
 
 void play_nxo() {
@@ -104,6 +106,9 @@ int main() {
                 break;
             case 5:
                 play_5x5();
+                break;
+            case 6:
+                play_word_xo()
                 break;
             
             default:
