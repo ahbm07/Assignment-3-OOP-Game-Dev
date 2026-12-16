@@ -16,17 +16,18 @@ namespace bgf {
             return s == 'X' ? 'O' : 'X';
         }
 
-        
+    
         static int negamax(Board<char>& board, char turn, int depth, int alpha, int beta) {
             char opp = opponent_of(turn);
 
+            
             Player<char> previous("", opp, PlayerType::AI);
             if (board.is_win(previous))
                 return -WIN + depth;
 
             auto moves = board.get_valid_moves(turn);
             if (moves.empty())
-                return 0; 
+                return 0;
 
             int best = -INF;
             for (const auto& move : moves) {
@@ -47,7 +48,7 @@ namespace bgf {
             : Player<char>(name, symbol, PlayerType::AI) {}
 
         static std::optional<Move<char>> find_best_move(const Board<char>& real_board, char me) {
-           
+            
             std::unique_ptr<Board<char>> board = real_board.clone();
 
             std::optional<Move<char>> best_move;
@@ -66,9 +67,10 @@ namespace bgf {
             return best_move;
         }
 
-        
-        std::optional<Move<char>> get_move(const Board<char>& board) {
-            return find_best_move(board, get_symbol());
+        std::optional<Move<char>> choose_move() override {
+            const Board<char>* board = get_board_ptr();
+            if (!board) return std::nullopt;
+            return find_best_move(*board, get_symbol());
         }
     };
 }
