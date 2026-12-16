@@ -3,6 +3,8 @@
 #include "MemoryUI.h"
 #include "MemoryBoard.h"
 #include "NumericalBoard.h"
+#include #4UI.h
+#include #4Board.h
 #include <iostream>
 
 void play_nxo() {
