@@ -6,6 +6,7 @@
 #include <optional>
 #include <string>
 #include "BoardGame_Framework.h"
+#include "4AI.h
 #include <array>
 
 
