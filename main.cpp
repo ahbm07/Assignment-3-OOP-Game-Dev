@@ -5,6 +5,7 @@
 #include "NumericalBoard.h"
 #include "4UI.h"
 #include "4Board.h"
+#include "FiveByFiveGame.h
 #include <iostream>
 
 void play_nxo() {
@@ -46,6 +47,16 @@ void play_Pyramidxo() {
 }
 
 
+void play_5x5() {
+    auto ui = std::make_shared<FiveByFiveUI>();
+    auto board = std::make_shared<FiveByFiveBoard>();
+    auto players = ui->setup_players();
+
+    bgf::GameEngine<char> game(board, players, ui);
+    game.run();
+}
+
+
 int main() {
     while (true) {
         std::cout << "\n==============================\n"
@@ -55,6 +66,7 @@ int main() {
                 << "2. Memory X-O (3x3)\n"
                 <<"3. 4*4 X-0 (4x4)\n"
                 <<"4. Pyramid X-O\n"
+                <<"5. 5x5 X-O\n"
             << "0. Exit\n"
             << "Choose a game: ";
 
@@ -79,6 +91,11 @@ int main() {
                 break;
             case 4:
                 play_Pyramidxo();
+                break;
+            case 5:
+                play_5x5();
+                break;
+            
             default:
                 std::cout << "Invalid choice. Try again.\n";
                 break;
