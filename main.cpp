@@ -3,8 +3,8 @@
 #include "MemoryUI.h"
 #include "MemoryBoard.h"
 #include "NumericalBoard.h"
-#include #4UI.h
-#include #4Board.h
+#include "4UI.h"
+#include "4Board.h"
 #include <iostream>
 
 void play_nxo() {
@@ -45,6 +45,7 @@ int main() {
                 << "1. Numerical X-O (3x3)\n"
                 << "2. Memory X-O (3x3)\n"
                 <<"3. 4*4 X-0 (4x4)\n"
+                <<"4. Pyramid X-O\n"
             << "0. Exit\n"
             << "Choose a game: ";
 
@@ -67,6 +68,8 @@ int main() {
             case 3:
                 play_4xo();
                 break;
+            case 4:
+                play_Pyramidxo();
             default:
                 std::cout << "Invalid choice. Try again.\n";
                 break;
