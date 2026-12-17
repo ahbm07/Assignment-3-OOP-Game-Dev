@@ -3,6 +3,11 @@
 #include "MemoryUI.h"
 #include "MemoryBoard.h"
 #include "NumericalBoard.h"
+#include "4UI.h"
+#include "4Board.h"
+#include "FiveByFiveGame.h"
+#include "ObstacleBoard.h"
+#include "ObstacleUI.h"
 #include <iostream>
 
 void play_nxo() {
@@ -23,6 +28,44 @@ void play_mxo() {
     game.run();
 }
 
+void play_4xo() {
+    auto ui = std::make_shared<FourInARowUI>();
+    auto board = std::make_shared<bgf::FourInARowBoard>();
+    auto players = ui->setup_players();
+    bgf::GameEngine<char> game(board, players, ui);
+    game.run();
+    ui->display_board_matrix(board->get_board_matrix());
+    return 0;
+}
+
+void play_Pyramidxo() {
+    auto ui = std::make_shared<PyramidUI>();
+    auto board = std::make_shared<bgf::PyramidBoard>();
+    auto players = ui->setup_players();
+    bgf::GameEngine<char> game(board, players, ui);
+    game.run();
+    ui->display_board_matrix(board->get_board_matrix());
+    return 0;
+}
+
+
+void play_5x5() {
+    auto ui = std::make_shared<FiveByFiveUI>();
+    auto board = std::make_shared<FiveByFiveBoard>();
+    auto players = ui->setup_players();
+
+    bgf::GameEngine<char> game(board, players, ui);
+    game.run();
+}
+
+void play_word_xo() {
+    auto ui = std::make_shared<WordTicTacToeUI>();
+    auto board = std::make_shared<WordTicTacToeBoard>();
+    auto players = ui->setup_players();
+
+    bgf::GameEngine<char> game(board, players, ui);
+    game.run();
+}
 
 
 int main() {
@@ -32,6 +75,10 @@ int main() {
             << "==============================\n"
                 << "1. Numerical X-O (3x3)\n"
                 << "2. Memory X-O (3x3)\n"
+                <<"3. 4*4 X-0 (4x4)\n"
+                <<"4. Pyramid X-O\n"
+                <<"5. 5x5 X-O\n"
+                <<"6. Word X-O\n"
             << "0. Exit\n"
             << "Choose a game: ";
 
@@ -51,6 +98,19 @@ int main() {
             case 2:
                 play_mxo();
                 break;
+            case 3:
+                play_4xo();
+                break;
+            case 4:
+                play_Pyramidxo();
+                break;
+            case 5:
+                play_5x5();
+                break;
+            case 6:
+                play_word_xo()
+                break;
+            
             default:
                 std::cout << "Invalid choice. Try again.\n";
                 break;
