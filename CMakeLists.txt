@@ -17,3 +17,5 @@ add_executable(BoardGamesGUI WIN32
         NumericalBoard.cpp
         MemoryBoard.cpp
         ObstacleBoard.cpp)
+
+target_link_libraries(BoardGamesGUI gdiplus)
