@@ -12,6 +12,9 @@
 #include "FNR.h"
 #include "MiserGame.h"
 #include "DiamondGame.h"
+#include "WordTicTacToe.h"
+#include "PyramidBoard.h"
+#include "PyramidUI.h"
 #include <iostream>
 void play_nxo() {
     auto ui = std::make_shared<bgf::NumericalUI>();
@@ -38,7 +41,6 @@ void play_4xo() {
     bgf::GameEngine<char> game(board, players, ui);
     game.run();
     ui->display_board_matrix(board->get_board_matrix());
-    return 0;
 }
 
 void play_Pyramidxo() {
@@ -48,7 +50,6 @@ void play_Pyramidxo() {
     bgf::GameEngine<char> game(board, players, ui);
     game.run();
     ui->display_board_matrix(board->get_board_matrix());
-    return 0;
 }
 
 
@@ -89,8 +90,8 @@ void play_obstacle_xo() {
 }
 
 void play_miser_xo() {
-    auto ui = std::make_shared<bgf::MiserUI>();
-    auto board = std::make_shared<bgf::MiserBoard>();
+    auto ui = std::make_shared<MiserUI>();
+    auto board = std::make_shared<MiserBoard>();
     auto players = ui->setup_players();
 
     bgf::GameEngine<char> game(board, players, ui);
@@ -107,8 +108,8 @@ void play_fnr() {
 }
 
 void play_diamond_xo() {
-    auto ui = std::make_shared<bgf::DiamondUI>();
-    auto board = std::make_shared<bgf::DiamondBoard>();
+    auto ui = std::make_shared<DiamondUI>();
+    auto board = std::make_shared<DiamondBoard>();
     auto players = ui->setup_players();
 
     bgf::GameEngine<char> game(board, players, ui);
@@ -169,13 +170,13 @@ int main() {
                 play_obstacle_xo();
                 break;
             case 9:
-                play_miser_xo()
+                play_miser_xo();
                 break;
             case 10:
-                play_fnr()
+                play_fnr();
                 break;
             case 11:
-                play_diamond_xo()
+                play_diamond_xo();
                 break;
             default:
                 std::cout << "Invalid choice. Try again.\n";

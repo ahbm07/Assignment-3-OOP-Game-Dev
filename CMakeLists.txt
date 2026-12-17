@@ -1,6 +1,19 @@
-cmake_minimum_required(VERSION 4.3)
-project(untitled11)
+cmake_minimum_required(VERSION 3.20)
+project(BoardGamesGUI)
 
 set(CMAKE_CXX_STANDARD 20)
 
-add_executable(untitled11 ../Assignment-3-OOP-Game-Dev/main.cpp NumericalUI.cpp NumericalBoard.cpp MemoryBoard.cpp MemoryUI.cpp XO_Game.cpp)
+add_executable(BoardGamesGUI WIN32
+        GamesGUI.cpp
+        XO_Game.cpp
+        SUS.cpp
+        FNR.cpp
+        FiveByFiveGame.cpp
+        WordTicTacToe.cpp
+        MiserGame.cpp
+        DiamondGame.cpp
+        4Board.cpp
+        Pyramidboard.cpp
+        NumericalBoard.cpp
+        MemoryBoard.cpp
+        ObstacleBoard.cpp)
