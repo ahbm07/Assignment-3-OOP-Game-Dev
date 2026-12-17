@@ -49,6 +49,14 @@ bool FiveByFiveBoard::is_win(const bgf::Player<char>& player) const {
     return count_threes(p1) > count_threes(p2);
 }
 
+bool FiveByFiveBoard::is_lose(const bgf::Player<char>& player) const {
+    if (n_moves < 24) return false;
+
+    char p1 = player.get_symbol();
+    char p2 = (p1 == 'X') ? 'O' : 'X';
+    return count_threes(p1) < count_threes(p2);
+}
+
 bool FiveByFiveBoard::is_draw(const bgf::Player<char>& player) const {
     (void)player;
     if (n_moves < 24) return false;
@@ -57,7 +65,7 @@ bool FiveByFiveBoard::is_draw(const bgf::Player<char>& player) const {
 }
 
 bool FiveByFiveBoard::game_is_over(const bgf::Player<char>& player) const {
-    return n_moves >= 24 || is_win(player) || is_draw(player);
+    return n_moves >= 24 || is_win(player) || is_lose(player) || is_draw(player);
 }
 
 std::vector<bgf::Move<char>> FiveByFiveBoard::get_valid_moves(char symbol) const {
