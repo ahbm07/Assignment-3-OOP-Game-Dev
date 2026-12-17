@@ -1,758 +1,1239 @@
-// ============================================================================
-// GamesGUI.cpp - ONE modern-looking Win32 window that runs all the team's games.
-//
-// Rules followed (Task 6): BoardGame_Framework.h and every game class are used
-// exactly as they are. The GUI only talks to bgf::GameEngine through
-// submit_move() and step_ai(); there is no game logic in this file.
-//
-// Look: dark theme, game sidebar, rounded owner-drawn buttons, anti-aliased
-// X / O marks drawn with GDI+ (built into Windows, no third-party library).
-//
-// Build: this file REPLACES main.cpp (it has WinMain) and needs the gdiplus
-// library:  target_link_libraries(BoardGamesGUI gdiplus)
-// ============================================================================
-#define NOMINMAX
-#include <windows.h>
-#include <algorithm>
-using std::min;     // the GDI+ headers call min/max unqualified
-using std::max;
-#include <gdiplus.h>
+// GamesGUI.cpp
+// Unified Win32 GUI for the CS213 Board Game Suite
+// Drives all games through bgf::GameEngine<char> (submit_move + step_ai)
+// without modifying BoardGame_Framework.h or any existing game/AI class.
 
+#define NOMINMAX
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+
+#include <algorithm>
+#include <array>
+#include <cctype>
+#include <cmath>
 #include <cstdlib>
 #include <ctime>
-#include <functional>
+#include <fstream>
 #include <memory>
 #include <string>
 #include <vector>
 
+// Unchanged framework header
 #include "BoardGame_Framework.h"
-#include "XO_Game.h"
-#include "SUS.h"
-#include "FNR.h"
-#include "FiveByFiveGame.h"
-#include "WordTicTacToe.h"
-#include "MiserGame.h"
-#include "DiamondGame.h"
+
+// Unchanged game & AI headers
+#include "NumericalBoard.h"
+#include "MemoryBoard.h"
 #include "4Board.h"
 #include "4AI.h"
 #include "Pyramidboard.h"
 #include "PyramidAI.h"
-#include "NumericalBoard.h"
-#include "MemoryBoard.h"
+#include "FiveByFiveGame.h"
+#include "WordTicTacToe.h"
+#include "SUS.h"
 #include "ObstacleBoard.h"
+#include "MiserGame.h"
+#include "FNR.h"
+#include "DiamondGame.h"
+#include "XO_Game.h"
 
-namespace gp = Gdiplus;
+namespace {
 
-using BoardPtr  = std::shared_ptr<bgf::Board<char>>;
-using PlayerPtr = std::shared_ptr<bgf::Player<char>>;
+    // ==================== Constants & Control IDs ====================
 
-// ---------------------------------------------------------------------------
-// Per-game description. Everything that differs between games is data here,
-// so one generic board view can show any of them.
-// ---------------------------------------------------------------------------
-enum Picker { P_NONE, P_NUMBER, P_LETTER };   // extra input some games need
+    constexpr int CLIENT_W = 940;
+    constexpr int CLIENT_H = 680;
+    constexpr int SIDEBAR_W = 280;
 
-struct GameDef {
-    const char* title;
-    int  rows, cols;
-    char sym1, sym2;                 // symbols the two players carry
-    const char* name1;
-    const char* name2;
-    Picker picker;                   // Numerical: number, Word: letter
-    bool gravity;                    // Four-in-a-row: click a column, disc falls
-    bool hideMarks;                  // Memory: show '?' instead of the mark
-    bool (*visible)(int, int);       // nullptr = every cell is part of the board
-    std::function<BoardPtr()> makeBoard;
-    std::function<PlayerPtr(const std::string&, char)> makeSmart;  // empty = none
-};
+    constexpr int ID_GAME_BASE   = 1000; // 1000..1011 (12 games)
+    constexpr int ID_START_BTN   = 1100;
+    constexpr int ID_P1_NAME     = 1101;
+    constexpr int ID_P1_TYPE     = 1102;
+    constexpr int ID_P2_NAME     = 1103;
+    constexpr int ID_P2_TYPE     = 1104;
+    constexpr int ID_CELL_BASE   = 1200; // 1200..1248 (7x7 button pool)
+    constexpr int ID_DIGIT_BASE  = 1300; // 1301..1309 (Numerical digits 1..9)
+    constexpr int ID_LETTER_BASE = 1400; // 1400..1425 (Word letters A..Z)
 
-template <class B> BoardPtr  mk()  { return std::make_shared<B>(); }
-template <class P> PlayerPtr mkp(const std::string& n, char s) { return std::make_shared<P>(n, s); }
+    constexpr UINT_PTR TIMER_AI = 1;
 
-static bool PyramidCell(int r, int c) {
-    return (r == 0 && c == 2) || (r == 1 && c >= 1 && c <= 3) || r == 2;
-}
-static bool DiamondCell(int r, int c) {
-    return std::abs(r - 3) + std::abs(c - 3) <= 3;
-}
+    constexpr int DIGIT_ORDER[9] = { 1, 3, 5, 7, 9, 2, 4, 6, 8 };
 
-static std::vector<GameDef> g_defs;
+    // ==================== Color Palette ====================
 
-static void BuildGames() {
-    g_defs = {
-        { "X-O (3x3)",            3, 3, 'X', 'O', "Player X", "Player O", P_NONE,   false, false, nullptr,     mk<XOBoard>,              mkp<XOMinimaxPlayer> },
-        { "SUS (3x3)",            3, 3, 'S', 'U', "Player S", "Player U", P_NONE,   false, false, nullptr,     mk<bgf::SUSBoard>,        mkp<bgf::SUSMinimaxPlayer> },
-        { "Four-in-a-row (6x7)",  6, 7, 'X', 'O', "Player X", "Player O", P_NONE,   true,  false, nullptr,     mk<bgf::FNRBoard>,        mkp<bgf::FNRMinimaxPlayer> },
-        { "5x5 X-O",              5, 5, 'X', 'O', "Player X", "Player O", P_NONE,   false, false, nullptr,     mk<FiveByFiveBoard>,      nullptr },
-        { "Word X-O (3x3)",       3, 3, 'A', 'A', "Player 1", "Player 2", P_LETTER, false, false, nullptr,     mk<WordTicTacToeBoard>,   nullptr },
-        { "Misere X-O (3x3)",     3, 3, 'X', 'O', "Player X", "Player O", P_NONE,   false, false, nullptr,     mk<MiserBoard>,           mkp<MiserMinimaxPlayer> },
-        { "Diamond X-O",          7, 7, 'X', 'O', "Player X", "Player O", P_NONE,   false, false, DiamondCell, mk<DiamondBoard>,         mkp<DiamondMinimaxPlayer> },
-        { "4x4 X-O",              4, 4, 'X', 'O', "Player X", "Player O", P_NONE,   false, false, nullptr,     mk<bgf::FourInARowBoard>, mkp<bgf::FourSmartPlayer> },
-        { "Pyramid X-O",          3, 5, 'X', 'O', "Player X", "Player O", P_NONE,   false, false, PyramidCell, mk<bgf::PyramidBoard>,    mkp<bgf::SmartPlayer> },
-        { "Numerical X-O (3x3)",  3, 3, '\x01', '\x02', "Player 1 (Odd)", "Player 2 (Even)", P_NUMBER, false, false, nullptr, mk<bgf::NumericalBoard>, nullptr },
-        { "Memory X-O (3x3)",     3, 3, 'X', 'O', "Player X", "Player O", P_NONE,   false, true,  nullptr,     mk<bgf::MemoryBoard>,     nullptr },
-        { "Obstacles X-O (6x6)",  6, 6, 'X', 'O', "Player X", "Player O", P_NONE,   false, false, nullptr,     mk<bgf::ObstacleBoard>,   nullptr },
+    constexpr COLORREF COL_SIDEBAR    = RGB(26, 34, 56);
+    constexpr COLORREF COL_SIDEBAR_HI = RGB(41, 53, 84);
+    constexpr COLORREF COL_ACCENT     = RGB(37, 99, 235);
+    constexpr COLORREF COL_ACCENT_DK  = RGB(29, 78, 216);
+    constexpr COLORREF COL_ACCENT_LT  = RGB(96, 165, 250);
+    constexpr COLORREF COL_CANVAS     = RGB(244, 246, 250);
+    constexpr COLORREF COL_CARD       = RGB(255, 255, 255);
+    constexpr COLORREF COL_BORDER     = RGB(203, 213, 225);
+    constexpr COLORREF COL_TEXT_DARK  = RGB(26, 34, 56);
+    constexpr COLORREF COL_TEXT_MUTED = RGB(90, 101, 125);
+    constexpr COLORREF COL_TEXT_LIGHT = RGB(226, 232, 240);
+    constexpr COLORREF COL_TEXT_SUB   = RGB(148, 163, 184);
+
+    // Piece themes (Player 1 = Blue, Player 2 = Coral Red)
+    constexpr COLORREF COL_P1_TEXT    = RGB(29, 78, 216);
+    constexpr COLORREF COL_P1_BG      = RGB(239, 246, 255);
+    constexpr COLORREF COL_P1_BORDER  = RGB(147, 197, 253);
+
+    constexpr COLORREF COL_P2_TEXT    = RGB(220, 38, 38);
+    constexpr COLORREF COL_P2_BG      = RGB(254, 242, 242);
+    constexpr COLORREF COL_P2_BORDER  = RGB(252, 165, 165);
+
+    constexpr COLORREF COL_WORD_TEXT  = RGB(49, 46, 129);
+    constexpr COLORREF COL_WORD_BG    = RGB(238, 242, 255);
+    constexpr COLORREF COL_WORD_BDR   = RGB(165, 180, 252);
+
+    constexpr COLORREF COL_MEM_TEXT   = RGB(109, 40, 217);
+    constexpr COLORREF COL_MEM_BG     = RGB(237, 233, 254);
+    constexpr COLORREF COL_MEM_BDR    = RGB(196, 181, 253);
+
+    constexpr COLORREF COL_OBS_BG     = RGB(51, 65, 85);
+    constexpr COLORREF COL_OBS_TEXT   = RGB(203, 213, 225);
+
+    constexpr COLORREF COL_FNR_FRAME  = RGB(30, 58, 138);
+    constexpr COLORREF COL_FNR_P1     = RGB(59, 130, 246);
+    constexpr COLORREF COL_FNR_P2     = RGB(239, 68, 68);
+
+    // ==================== Game Catalog ====================
+
+    enum class GameId {
+        NUMERICAL = 0,
+        MEMORY,
+        FOUR_4X4,
+        PYRAMID,
+        FIVE_X_FIVE,
+        WORD,
+        SUS,
+        OBSTACLES,
+        MISERE,
+        FNR,
+        DIAMOND,
+        CLASSIC_XO,
+        COUNT
     };
-}
 
-// ---------------------------------------------------------------------------
-// Layout constants and window state
-// ---------------------------------------------------------------------------
-constexpr int MAXR = 7, MAXC = 7;                       // biggest board (Diamond)
-constexpr int CLIENT_W = 780, CLIENT_H = 640;
-constexpr int SIDE_W = 220;                             // sidebar width
-constexpr int MX = 244, MW = 516;                       // main area x and width
-constexpr int GRID_PX = 480;                            // max grid size in pixels
+    struct GameSpec {
+        GameId id;
+        const char* menuLabel;
+        const char* title;
+        const char* rules;
+        const char* footerHint;
+        const char* p1Label;
+        const char* p2Label;
+        const char* p1DefaultName;
+        const char* p2DefaultName;
+        int rows;
+        int cols;
+        int cellSize;
+        int cellGap;
+        bool hasSmartAI;
+    };
 
-// control ids
-enum { ID_NEW = 3, ID_CELL0 = 100, ID_GAME0 = 200, ID_MODE0 = 300, ID_CHIP0 = 400 };
+    constexpr int NUM_GAMES = static_cast<int>(GameId::COUNT);
 
-static HWND  g_hwnd = nullptr;
-static HWND  g_cells[MAXR][MAXC];
-static HWND  g_sideBtn[16];
-static HWND  g_modeBtn[3];
-static HWND  g_chips[26];
-static HWND  g_hover = nullptr;                         // button under the mouse
-static WNDPROC g_oldBtnProc = nullptr;
+    const GameSpec GAME_SPECS[NUM_GAMES] = {
+        { GameId::NUMERICAL,   "1. Numerical X-O",     "Numerical Tic-Tac-Toe (3x3)",
+          "P1 uses odd (1,3,5,7,9), P2 uses even (2,4,6,8). First line summing to 15 wins.",
+          "", "P1 Odd", "P2 Eve", "Player 1", "Player 2", 3, 3, 122, 8, false },
 
-static int   g_cur = 0;                                 // selected game index
-static int   g_mode = 0;                                // 0=2 players 1=random 2=smart
-static std::unique_ptr<bgf::GameEngine<char>> g_game;
-static bool  g_dicFound = false, g_dicWarned = false;
+        { GameId::MEMORY,      "2. Memory X-O",        "Memory Tic-Tac-Toe (3x3)",
+          "Marks are hidden ('?') right after placement. Remember positions to get 3 in a row!",
+          "All placed marks stay hidden until the game ends, then reveal on Game Over.",
+          "P1 (X)", "P2 (O)", "Player X", "Player O", 3, 3, 122, 8, false },
 
-static char  g_shown[MAXR][MAXC];                       // what each cell displays
-static std::vector<std::vector<char>> g_prev;           // previous real board
-static int   g_lastR = -1, g_lastC = -1;                // last move (highlighted)
-static bool  g_over = false;
-static char  g_pickSel = 0;                             // selected number/letter
-static bool  g_chipOn[26];                              // which chips are playable
+        { GameId::FOUR_4X4,    "3. 4x4 X-O",           "4x4 Four-in-a-Row",
+          "Place X or O on the 4x4 grid. First to align 4 marks in a row, col, or diagonal wins.",
+          "Smart AI uses bitboard negamax with memoization.",
+          "P1 (X)", "P2 (O)", "Player X", "Player O", 4, 4, 98, 7, true },
 
-static std::string g_statusText;
-static int   g_statusKind = 0;                          // 0 playing, 1 win, 2 draw
-static RECT  g_statusRc = { MX, 70, MX + MW, 110 };
+        { GameId::PYRAMID,     "4. Pyramid X-O",       "Pyramid Tic-Tac-Toe",
+          "Play on the 9-cell pyramid. First to get 3 in a row horizontally, vertically, or diagonally wins.",
+          "Smart AI uses alpha-beta negamax search.",
+          "P1 (X)", "P2 (O)", "Player X", "Player O", 3, 5, 104, 8, true },
 
-// ---------------------------------------------------------------------------
-// Colour palette (dark theme)
-// ---------------------------------------------------------------------------
-static gp::Color C(int r, int g, int b, int a = 255) {
-    return gp::Color((BYTE)a, (BYTE)r, (BYTE)g, (BYTE)b);
-}
-static const gp::Color BG        = C(20, 22, 33);
-static const gp::Color SIDE      = C(27, 30, 45);
-static const gp::Color CARD      = C(38, 42, 62);
-static const gp::Color CARD_HOT  = C(52, 57, 84);
-static const gp::Color HOLE      = C(20, 22, 33);
-static const gp::Color ACCENT    = C(99, 102, 241);
-static const gp::Color ACCENT_HI = C(124, 128, 255);
-static const gp::Color TEXT      = C(232, 236, 245);
-static const gp::Color MUTED     = C(140, 148, 170);
-static const gp::Color DIM       = C(80, 85, 110);
-static const gp::Color GOOD      = C(16, 160, 120);
-static const gp::Color GOOD_HI   = C(30, 190, 145);
-static const gp::Color AMBER     = C(190, 135, 25);
-static const gp::Color WHITE     = C(255, 255, 255);
-static const gp::Color X_COL     = C(96, 165, 250);
-static const gp::Color O_COL     = C(251, 146, 60);
-static const gp::Color S_COL     = C(52, 211, 153);
-static const gp::Color U_COL     = C(244, 114, 182);
-static const gp::Color ODD_COL   = C(34, 211, 238);
-static const gp::Color EVEN_COL  = C(250, 204, 21);
-static const gp::Color LETTER_COL= C(196, 181, 253);
+        { GameId::FIVE_X_FIVE, "5. 5x5 X-O",           "5x5 Tic-Tac-Toe",
+          "Play 24 moves (1 cell stays empty). Most 3-in-a-row sequences wins!",
+          "Score tracks overlapping 3-in-a-row lines for X and O live.",
+          "P1 (X)", "P2 (O)", "Player X", "Player O", 5, 5, 78, 6, false },
 
-static gp::Color g_dotColor = X_COL;                    // colour of "whose turn" dot
+        { GameId::WORD,        "6. Word X-O",          "Word Tic-Tac-Toe (3x3)",
+          "Place letters A-Z to form a valid 3-letter word (forward or reverse) from dic.txt.",
+          "", "P1", "P2", "Player 1", "Player 2", 3, 3, 122, 8, false },
 
-static gp::Color WithAlpha(const gp::Color& c, int a) {
-    return gp::Color((BYTE)a, c.GetR(), c.GetG(), c.GetB());
-}
+        { GameId::SUS,         "7. SUS X-O",           "SUS Game (3x3)",
+          "Player S and Player U fill the grid. Highest count of S-U-S sequences at move 9 wins.",
+          "Tip: Smart AI on move 1 can take a moment in Debug builds (fast in Release).",
+          "P1 (S)", "P2 (U)", "Player S", "Player U", 3, 3, 122, 8, true },
 
-// colour used for a mark, depending on the game
-static gp::Color MarkColor(char ch, const GameDef& d) {
-    if (d.picker == P_LETTER) return LETTER_COL;
-    switch (ch) {
-    case 'X': return X_COL;
-    case 'O': return O_COL;
-    case 'S': return S_COL;
-    case 'U': return U_COL;
-    }
-    if (ch >= '1' && ch <= '9') return ((ch - '0') % 2) ? ODD_COL : EVEN_COL;
-    return MUTED;
-}
+        { GameId::OBSTACLES,   "8. Obstacles X-O",     "Obstacles Tic-Tac-Toe (6x6)",
+          "Two random obstacles (#) spawn after every round. First to align 4 in a row wins.",
+          "Blocked (#) cells cannot be played by either player.",
+          "P1 (X)", "P2 (O)", "Player X", "Player O", 6, 6, 66, 5, false },
 
-// ---------------------------------------------------------------------------
-// Small GDI+ drawing helpers
-// ---------------------------------------------------------------------------
-static std::wstring W(const std::string& s) { return std::wstring(s.begin(), s.end()); }
+        { GameId::MISERE,      "9. Misere X-O",        "Misere Tic-Tac-Toe (Inverse 3x3)",
+          "Avoid 3 in a row! Completing 3 of your own marks makes you LOSE immediately.",
+          "Smart AI uses full minimax search to avoid forcing itself into 3 in a row.",
+          "P1 (X)", "P2 (O)", "Player X", "Player O", 3, 3, 122, 8, true },
 
-static void RoundPath(gp::GraphicsPath& p, gp::RectF r, float rad) {
-    float d = rad * 2;
-    p.AddArc(r.X, r.Y, d, d, 180, 90);
-    p.AddArc(r.X + r.Width - d, r.Y, d, d, 270, 90);
-    p.AddArc(r.X + r.Width - d, r.Y + r.Height - d, d, d, 0, 90);
-    p.AddArc(r.X, r.Y + r.Height - d, d, d, 90, 90);
-    p.CloseFigure();
-}
-static void FillRound(gp::Graphics& g, gp::RectF r, float rad, const gp::Color& c) {
-    gp::GraphicsPath p; RoundPath(p, r, rad);
-    gp::SolidBrush b(c); g.FillPath(&b, &p);
-}
-static void StrokeRound(gp::Graphics& g, gp::RectF r, float rad, const gp::Color& c, float w) {
-    gp::GraphicsPath p; RoundPath(p, r, rad);
-    gp::Pen pen(c, w); g.DrawPath(&pen, &p);
-}
-static void FillBox(gp::Graphics& g, float w, float h, const gp::Color& c) {
-    gp::SolidBrush b(c); g.FillRectangle(&b, 0.0f, 0.0f, w, h);
-}
-static void Txt(gp::Graphics& g, const std::wstring& s, gp::RectF r, float px,
-                const gp::Color& col, bool bold,
-                gp::StringAlignment horiz = gp::StringAlignmentCenter) {
-    gp::FontFamily fam(L"Segoe UI");
-    gp::Font font(&fam, px, bold ? gp::FontStyleBold : gp::FontStyleRegular, gp::UnitPixel);
-    gp::StringFormat sf;
-    sf.SetAlignment(horiz);
-    sf.SetLineAlignment(gp::StringAlignmentCenter);
-    sf.SetFormatFlags(gp::StringFormatFlagsNoWrap);
-    gp::SolidBrush b(col);
-    g.DrawString(s.c_str(), -1, &font, r, &sf, &b);
-}
+        { GameId::FNR,         "10. Connect 4 (FNR)",  "Four-in-a-Row (6x7 Gravity)",
+          "Click any column to drop your disc to the lowest empty slot. Align 4 to win!",
+          "Smart AI uses depth-5 minimax preferring center columns.",
+          "P1 (X)", "P2 (O)", "Player X", "Player O", 6, 7, 66, 5, true },
 
-// Draw one mark inside rectangle r: shapes for X / O, discs for Four-in-a-row,
-// coloured text for everything else (S, U, digits, letters, '?').
-static void DrawMark(gp::Graphics& g, gp::RectF r, char ch, const gp::Color& col, const GameDef& d) {
-    float side = std::min(r.Width, r.Height);
-    if (d.gravity) {
-        float in = side * 0.14f;
-        gp::SolidBrush b(col);
-        g.FillEllipse(&b, r.X + in, r.Y + in, r.Width - 2 * in, r.Height - 2 * in);
-    } else if (d.picker == P_NONE && ch == 'X') {
-        float in = side * 0.28f;
-        gp::Pen pen(col, side * 0.11f);
-        pen.SetStartCap(gp::LineCapRound); pen.SetEndCap(gp::LineCapRound);
-        g.DrawLine(&pen, r.X + in, r.Y + in, r.X + r.Width - in, r.Y + r.Height - in);
-        g.DrawLine(&pen, r.X + r.Width - in, r.Y + in, r.X + in, r.Y + r.Height - in);
-    } else if (d.picker == P_NONE && ch == 'O') {
-        float in = side * 0.25f;
-        gp::Pen pen(col, side * 0.11f);
-        g.DrawEllipse(&pen, r.X + in, r.Y + in, r.Width - 2 * in, r.Height - 2 * in);
-    } else {
-        Txt(g, std::wstring(1, (wchar_t)ch), r, side * 0.55f, col, true);
-    }
-}
+        { GameId::DIAMOND,     "11. Diamond X-O",      "Diamond Tic-Tac-Toe (25 cells)",
+          "Win by simultaneously forming a line of 3 AND a line of 4 in different directions.",
+          "Tip: Build in Release mode for fastest Diamond Smart AI moves.",
+          "P1 (X)", "P2 (O)", "Player X", "Player O", 7, 7, 57, 4, true },
 
-// ---------------------------------------------------------------------------
-// Owner-draw: each kind of button
-// ---------------------------------------------------------------------------
-static void DrawCell(gp::Graphics& g, int id, float w, float h, bool hover, bool pressed) {
-    const GameDef& d = g_defs[g_cur];
-    int idx = id - ID_CELL0, r = idx / MAXC, c = idx % MAXC;
-    char ch = g_shown[r][c];
-    bool humanTurn = g_game && !g_over &&
-        g_game->get_current_player().get_type() == bgf::PlayerType::HUMAN;
+        { GameId::CLASSIC_XO,  "12. Classic X-O",      "Classic Tic-Tac-Toe (3x3)",
+          "Standard 3x3 Tic-Tac-Toe. First to align 3 marks wins.",
+          "Smart AI uses unbeatable minimax search.",
+          "P1 (X)", "P2 (O)", "Player X", "Player O", 3, 3, 122, 8, true }
+    };
 
-    FillBox(g, w, h, BG);
-    gp::RectF cell(2, 2, w - 4, h - 4);
-    float rad = std::min(w, h) * 0.16f;
+    enum class StatusTone { INFO, P1, P2, WIN, DRAW, WARN };
 
-    // Four-in-a-row: highlight the whole column under the mouse
-    int hid = g_hover ? GetDlgCtrlID(g_hover) : 0;
-    bool hoverCol = d.gravity && humanTurn && hid >= ID_CELL0 &&
-                    hid < ID_CELL0 + MAXR * MAXC && ((hid - ID_CELL0) % MAXC) == c;
+    // ==================== Global Application State ====================
 
-    gp::Color base = CARD;
-    if ((hover && ch == ' ' && humanTurn) || hoverCol) base = CARD_HOT;
-    if (pressed && ch == ' ' && humanTurn) base = C(70, 76, 112);
-    FillRound(g, cell, rad, base);
+    HWND g_mainHwnd = nullptr;
+    HWND g_gameBtns[NUM_GAMES] = {};
+    HWND g_p1NameEdit = nullptr;
+    HWND g_p1TypeCombo = nullptr;
+    HWND g_p2NameEdit = nullptr;
+    HWND g_p2TypeCombo = nullptr;
+    HWND g_startBtn = nullptr;
+    HWND g_cellBtns[7][7] = {};
+    HWND g_digitBtns[10] = {};   // index 1..9 used
+    HWND g_letterBtns[26] = {};  // index 0..25 ('A'..'Z')
 
-    if (ch == '#') {                                    // obstacle block
-        float in = std::min(w, h) * 0.24f;
-        FillRound(g, gp::RectF(cell.X + in, cell.Y + in, cell.Width - 2 * in, cell.Height - 2 * in),
-                  rad * 0.6f, C(95, 100, 130));
-    } else if (ch != ' ') {
-        DrawMark(g, cell, ch, MarkColor(ch, d), d);
-    } else if (d.gravity) {                             // empty hole
-        float in = std::min(w, h) * 0.14f;
-        gp::SolidBrush b(HOLE);
-        g.FillEllipse(&b, cell.X + in, cell.Y + in, cell.Width - 2 * in, cell.Height - 2 * in);
-    } else if (hover && humanTurn && d.picker == P_NONE) {   // faint preview of your mark
-        char s = g_game->get_current_player().get_symbol();
-        DrawMark(g, cell, s, WithAlpha(MarkColor(s, d), 80), d);
+    // Fonts
+    HFONT g_fontTitle = nullptr;
+    HFONT g_fontSubtitle = nullptr;
+    HFONT g_fontSection = nullptr;
+    HFONT g_fontUI = nullptr;
+    HFONT g_fontUIBold = nullptr;
+    HFONT g_fontSmall = nullptr;
+    HFONT g_fontCellBig = nullptr;
+    HFONT g_fontCellMed = nullptr;
+    HFONT g_fontCellSmall = nullptr;
+
+    // Brushes
+    HBRUSH g_brSidebar = nullptr;
+    HBRUSH g_brCanvas = nullptr;
+    HBRUSH g_brCard = nullptr;
+
+    // Layout rects for painting
+    RECT g_statusRect = { 300, 94, 920, 136 };
+    RECT g_boardFrameRect = {};
+    bool g_drawFnrFrame = false;
+
+    // Game engine & state
+    GameId g_currentGame = GameId::CLASSIC_XO;
+    std::unique_ptr<bgf::GameEngine<char>> g_game;
+    std::string g_statusText;
+    StatusTone g_statusTone = StatusTone::INFO;
+    bool g_aiBusy = false;
+    bool g_gameOverShown = false;
+    bool g_wordDicFound = true;
+    int g_selectedDigit = 1;
+    char g_selectedLetter = 'A';
+    int g_susScoreS = 0;
+    int g_susScoreU = 0;
+
+    // ==================== Helpers ====================
+
+    const GameSpec& CurrentSpec() {
+        return GAME_SPECS[static_cast<int>(g_currentGame)];
     }
 
-    if (r == g_lastR && c == g_lastC && ch != ' ')      // last move outline
-        StrokeRound(g, gp::RectF(cell.X + 1.5f, cell.Y + 1.5f, cell.Width - 3, cell.Height - 3),
-                    rad, ACCENT_HI, 3.0f);
-}
-
-static void DrawSide(gp::Graphics& g, int i, float w, float h, bool hover) {
-    FillBox(g, w, h, SIDE);
-    bool sel = (i == g_cur);
-    gp::RectF r(4, 2, w - 8, h - 4);
-    if (sel) FillRound(g, r, 10, ACCENT);
-    else if (hover) FillRound(g, r, 10, CARD);
-    Txt(g, W(g_defs[i].title), gp::RectF(18, 0, w - 22, h), 15,
-        sel ? WHITE : (hover ? TEXT : MUTED), sel, gp::StringAlignmentNear);
-}
-
-static void DrawMode(gp::Graphics& g, int m, float w, float h, bool hover) {
-    static const wchar_t* labels[3] = { L"2 Players", L"vs Random", L"vs Smart AI" };
-    FillBox(g, w, h, BG);
-    bool sel = (m == g_mode);
-    bool avail = (m != 2) || (bool)g_defs[g_cur].makeSmart;
-    gp::RectF r(1, 1, w - 2, h - 2);
-    FillRound(g, r, 10, sel ? ACCENT : (hover ? CARD_HOT : CARD));
-    Txt(g, labels[m], r, 14, sel ? WHITE : (avail ? TEXT : DIM), sel);
-}
-
-static void DrawNew(gp::Graphics& g, float w, float h, bool hover, bool pressed) {
-    FillBox(g, w, h, BG);
-    gp::RectF r(1, 1, w - 2, h - 2);
-    FillRound(g, r, 10, pressed ? GOOD : (hover ? GOOD_HI : GOOD));
-    Txt(g, L"New Game", r, 15, WHITE, true);
-}
-
-static void DrawChip(gp::Graphics& g, int i, float w, float h, bool hover) {
-    const GameDef& d = g_defs[g_cur];
-    char v = (d.picker == P_NUMBER) ? char('1' + i) : char('A' + i);
-    bool on = g_chipOn[i], sel = (v == g_pickSel);
-    FillBox(g, w, h, BG);
-    gp::RectF r(1, 1, w - 2, h - 2);
-    gp::Color fill = sel ? ACCENT : (on ? (hover ? CARD_HOT : CARD) : C(30, 33, 48));
-    FillRound(g, r, 9, fill);
-    Txt(g, std::wstring(1, (wchar_t)v), r, h * 0.5f,
-        sel ? WHITE : (on ? TEXT : DIM), true);
-}
-
-static void OnDrawItem(const DRAWITEMSTRUCT* di) {
-    int id = (int)di->CtlID;
-    float w = float(di->rcItem.right - di->rcItem.left);
-    float h = float(di->rcItem.bottom - di->rcItem.top);
-    bool hover = (di->hwndItem == g_hover);
-    bool pressed = (di->itemState & ODS_SELECTED) != 0;
-
-    gp::Graphics g(di->hDC);
-    g.SetSmoothingMode(gp::SmoothingModeAntiAlias);
-    g.SetTextRenderingHint(gp::TextRenderingHintAntiAlias);
-
-    if (id >= ID_CELL0 && id < ID_CELL0 + MAXR * MAXC)  DrawCell(g, id, w, h, hover, pressed);
-    else if (id >= ID_GAME0 && id < ID_GAME0 + 16)      DrawSide(g, id - ID_GAME0, w, h, hover);
-    else if (id >= ID_MODE0 && id < ID_MODE0 + 3)       DrawMode(g, id - ID_MODE0, w, h, hover);
-    else if (id == ID_NEW)                              DrawNew(g, w, h, hover, pressed);
-    else if (id >= ID_CHIP0 && id < ID_CHIP0 + 26)      DrawChip(g, id - ID_CHIP0, w, h, hover);
-}
-
-// ---------------------------------------------------------------------------
-// Repaint helpers
-// ---------------------------------------------------------------------------
-static void InvalidateGrid() {
-    for (int r = 0; r < MAXR; ++r)
-        for (int c = 0; c < MAXC; ++c)
-            InvalidateRect(g_cells[r][c], nullptr, FALSE);
-}
-static void InvalidateChips() {
-    for (HWND h : g_chips) InvalidateRect(h, nullptr, FALSE);
-}
-static void SetStatus(const std::string& s) {
-    g_statusText = s;
-    InvalidateRect(g_hwnd, &g_statusRc, FALSE);
-}
-
-// Buttons are owner-drawn, so they need a little help to show hover effects.
-static LRESULT CALLBACK BtnProc(HWND h, UINT m, WPARAM w, LPARAM l) {
-    if (m == WM_MOUSEMOVE && g_hover != h) {
-        HWND old = g_hover;
-        g_hover = h;
-        TRACKMOUSEEVENT t = { sizeof(t), TME_LEAVE, h, 0 };
-        TrackMouseEvent(&t);
-        InvalidateRect(h, nullptr, FALSE);
-        if (old) InvalidateRect(old, nullptr, FALSE);
-        if (g_defs[g_cur].gravity) InvalidateGrid();    // column highlight
-    } else if (m == WM_MOUSELEAVE) {
-        if (g_hover == h) {
-            g_hover = nullptr;
-            InvalidateRect(h, nullptr, FALSE);
-            if (g_defs[g_cur].gravity) InvalidateGrid();
+    bool IsValidCell(GameId id, int r, int c) {
+        if (id == GameId::PYRAMID) {
+            return (r == 0 && c == 2) ||
+                   (r == 1 && c >= 1 && c <= 3) ||
+                   (r == 2 && c >= 0 && c <= 4);
         }
-    } else if (m == WM_ERASEBKGND) {
-        return 1;
-    } else if (m == WM_SETCURSOR) {
-        SetCursor(LoadCursor(nullptr, IDC_HAND));
-        return TRUE;
+        if (id == GameId::DIAMOND) {
+            return std::abs(r - 3) + std::abs(c - 3) <= 3;
+        }
+        const GameSpec& spec = GAME_SPECS[static_cast<int>(id)];
+        return r >= 0 && r < spec.rows && c >= 0 && c < spec.cols;
     }
-    return CallWindowProcA(g_oldBtnProc, h, m, w, l);
-}
 
-static HWND MakeBtn(HWND parent, int id) {
-    HWND h = CreateWindowA("BUTTON", "", WS_CHILD | BS_OWNERDRAW, 0, 0, 10, 10,
-        parent, (HMENU)(INT_PTR)id, nullptr, nullptr);
-    WNDPROC old = (WNDPROC)SetWindowLongPtrA(h, GWLP_WNDPROC, (LONG_PTR)BtnProc);
-    if (!g_oldBtnProc) g_oldBtnProc = old;
-    return h;
-}
+    std::string Trim(const std::string& s) {
+        size_t first = s.find_first_not_of(" \t\r\n");
+        if (first == std::string::npos) return "";
+        size_t last = s.find_last_not_of(" \t\r\n");
+        return s.substr(first, last - first + 1);
+    }
 
-// ---------------------------------------------------------------------------
-// dic.txt fix: WordTicTacToeBoard opens "dic.txt" relative to the working
-// directory. Look for it beside the .exe and up to 4 parent folders (this
-// covers CLion's cmake-build-debug folder), then make that the working dir.
-// ---------------------------------------------------------------------------
-static void FindDictionary() {
-    char path[MAX_PATH];
-    DWORD n = GetModuleFileNameA(nullptr, path, MAX_PATH);
-    std::string dir(path, n);
-    for (int up = 0; up < 5; ++up) {
-        size_t cut = dir.find_last_of("\\/");
-        if (cut == std::string::npos) break;
-        dir = dir.substr(0, cut);             // 1st pass strips the .exe name
-        if (GetFileAttributesA((dir + "\\dic.txt").c_str()) != INVALID_FILE_ATTRIBUTES) {
-            SetCurrentDirectoryA(dir.c_str());
-            g_dicFound = true;
+    std::string GetEditText(HWND edit, const std::string& fallback) {
+        char buf[64] = {};
+        GetWindowTextA(edit, buf, static_cast<int>(sizeof(buf) - 1));
+        std::string trimmed = Trim(buf);
+        return trimmed.empty() ? fallback : trimmed;
+    }
+
+    bgf::PlayerType GetComboType(HWND combo) {
+        int sel = static_cast<int>(SendMessageA(combo, CB_GETCURSEL, 0, 0));
+        if (sel == 1) return bgf::PlayerType::RANDOM;
+        if (sel == 2 && CurrentSpec().hasSmartAI) return bgf::PlayerType::AI;
+        return bgf::PlayerType::HUMAN;
+    }
+
+    void PopulateTypeCombo(HWND combo, bool hasSmartAI, int desiredSel) {
+        SendMessageA(combo, CB_RESETCONTENT, 0, 0);
+        SendMessageA(combo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>("Human"));
+        SendMessageA(combo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>("Random"));
+        if (hasSmartAI) {
+            SendMessageA(combo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>("Smart AI"));
+        }
+        int maxIdx = hasSmartAI ? 2 : 1;
+        if (desiredSel < 0) desiredSel = 0;
+        if (desiredSel > maxIdx) desiredSel = 1; // fallback from Smart AI -> Random
+        SendMessageA(combo, CB_SETCURSEL, desiredSel, 0);
+    }
+
+    void SetStatus(const std::string& text, StatusTone tone) {
+        g_statusText = text;
+        g_statusTone = tone;
+        if (g_mainHwnd) {
+            InvalidateRect(g_mainHwnd, &g_statusRect, FALSE);
+        }
+    }
+
+    // Tracks live S-U-S sequences using the exact same rules as bgf::SUSBoard::update_board
+    void UpdateSUSScoreFromDiff(const std::vector<std::vector<char>>& before,
+                                const std::vector<std::vector<char>>& after) {
+        int placedR = -1, placedC = -1;
+        char sym = ' ';
+        for (int r = 0; r < 3; ++r) {
+            for (int c = 0; c < 3; ++c) {
+                if (before[r][c] == ' ' && after[r][c] != ' ') {
+                    placedR = r;
+                    placedC = c;
+                    sym = after[r][c];
+                }
+            }
+        }
+        if (placedR < 0) return;
+
+        auto inB = [](int r, int c) { return r >= 0 && r < 3 && c >= 0 && c < 3; };
+        const int dir[4][2] = { {-1, -1}, {1, -1}, {0, 1}, {1, 0} };
+
+        if (sym == 'U') {
+            for (int i = 0; i < 4; ++i) {
+                int a = placedR + dir[i][0], b = placedC + dir[i][1];
+                int c = placedR - dir[i][0], d = placedC - dir[i][1];
+                if (inB(a, b) && inB(c, d) && after[a][b] == 'S' && after[c][d] == 'S') {
+                    ++g_susScoreU;
+                }
+            }
+        } else if (sym == 'S') {
+            for (int i = 0; i < 4; ++i) {
+                for (int k : { 1, -1 }) {
+                    int a = placedR + k * dir[i][0], b = placedC + k * dir[i][1];
+                    int c = placedR + 2 * k * dir[i][0], d = placedC + 2 * k * dir[i][1];
+                    if (inB(a, b) && inB(c, d) && after[a][b] == 'U' && after[c][d] == 'S') {
+                        ++g_susScoreS;
+                    }
+                }
+            }
+        }
+    }
+
+    bool IsDigitUsed(int d) {
+        if (!g_game) return false;
+        const auto& m = g_game->get_board().get_board_matrix();
+        char ch = static_cast<char>('0' + d);
+        for (int r = 0; r < 3; ++r) {
+            for (int c = 0; c < 3; ++c) {
+                if (m[r][c] == ch) return true;
+            }
+        }
+        return false;
+    }
+
+    bool IsNumericalOddTurn() {
+        return g_game && (g_game->get_board().get_n_moves() % 2 == 0);
+    }
+
+    void EnsureValidSelectedDigit() {
+        if (g_currentGame != GameId::NUMERICAL || !g_game) return;
+        bool wantOdd = IsNumericalOddTurn();
+        if (g_selectedDigit >= 1 && g_selectedDigit <= 9 &&
+            ((g_selectedDigit % 2 == 1) == wantOdd) &&
+            !IsDigitUsed(g_selectedDigit)) {
             return;
         }
-    }
-}
-
-// ---------------------------------------------------------------------------
-// Place the board buttons and the number/letter chips for the selected game
-// ---------------------------------------------------------------------------
-static int GridTop() {
-    Picker p = g_defs[g_cur].picker;
-    return p == P_NONE ? 124 : (p == P_NUMBER ? 180 : 206);
-}
-
-static void LayoutGrid() {
-    const GameDef& d = g_defs[g_cur];
-    int cell = std::min(120, GRID_PX / std::max(d.rows, d.cols));
-    int top = GridTop();
-    int availH = CLIENT_H - top - 20;
-    int gridW = d.cols * cell, gridH = d.rows * cell;
-    int x0 = MX + (MW - gridW) / 2;
-    int y0 = top + std::max(0, (availH - gridH) / 2);
-
-    for (int r = 0; r < MAXR; ++r) {
-        for (int c = 0; c < MAXC; ++c) {
-            HWND h = g_cells[r][c];
-            bool used = r < d.rows && c < d.cols && (!d.visible || d.visible(r, c));
-            if (used) {
-                MoveWindow(h, x0 + c * cell, y0 + r * cell, cell, cell, TRUE);
-                ShowWindow(h, SW_SHOW);
-            } else {
-                ShowWindow(h, SW_HIDE);
+        for (int d = (wantOdd ? 1 : 2); d <= 9; d += 2) {
+            if (!IsDigitUsed(d)) {
+                g_selectedDigit = d;
+                return;
             }
         }
     }
-}
 
-static void LayoutChips() {
-    const GameDef& d = g_defs[g_cur];
-    int n = d.picker == P_NUMBER ? 9 : (d.picker == P_LETTER ? 26 : 0);
-    for (int i = 0; i < 26; ++i) {
-        HWND h = g_chips[i];
-        if (i >= n) { ShowWindow(h, SW_HIDE); continue; }
-        if (d.picker == P_NUMBER) {
-            int size = 44, gap = 8, total = 9 * size + 8 * gap;
-            MoveWindow(h, MX + (MW - total) / 2 + i * (size + gap), 122, size, size, TRUE);
+    void RefreshPickerButtons() {
+        if (g_currentGame == GameId::NUMERICAL) {
+            for (int d = 1; d <= 9; ++d) {
+                InvalidateRect(g_digitBtns[d], nullptr, FALSE);
+            }
+        } else if (g_currentGame == GameId::WORD) {
+            for (int i = 0; i < 26; ++i) {
+                InvalidateRect(g_letterBtns[i], nullptr, FALSE);
+            }
+        }
+    }
+
+    void RefreshBoardButtons() {
+        const GameSpec& spec = CurrentSpec();
+        for (int r = 0; r < spec.rows; ++r) {
+            for (int c = 0; c < spec.cols; ++c) {
+                if (IsValidCell(g_currentGame, r, c)) {
+                    InvalidateRect(g_cellBtns[r][c], nullptr, FALSE);
+                }
+            }
+        }
+    }
+
+    // ==================== Factory Methods ====================
+
+    std::shared_ptr<bgf::Board<char>> CreateBoard(GameId id) {
+        switch (id) {
+        case GameId::NUMERICAL:   return std::make_shared<bgf::NumericalBoard>();
+        case GameId::MEMORY:      return std::make_shared<bgf::MemoryBoard>();
+        case GameId::FOUR_4X4:    return std::make_shared<bgf::FourInARowBoard>();
+        case GameId::PYRAMID:     return std::make_shared<bgf::PyramidBoard>();
+        case GameId::FIVE_X_FIVE: return std::make_shared<FiveByFiveBoard>();
+        case GameId::WORD:        return std::make_shared<WordTicTacToeBoard>();
+        case GameId::SUS:         return std::make_shared<bgf::SUSBoard>();
+        case GameId::OBSTACLES:   return std::make_shared<bgf::ObstacleBoard>();
+        case GameId::MISERE:      return std::make_shared<MiserBoard>();
+        case GameId::FNR:         return std::make_shared<bgf::FNRBoard>();
+        case GameId::DIAMOND:     return std::make_shared<DiamondBoard>();
+        case GameId::CLASSIC_XO:
+        default:                  return std::make_shared<XOBoard>();
+        }
+    }
+
+    std::shared_ptr<bgf::Player<char>> CreatePlayer(GameId id, const std::string& name,
+                                                    char symbol, bgf::PlayerType type) {
+        if (type == bgf::PlayerType::RANDOM) {
+            return std::make_shared<bgf::RandomPlayer<char>>(name, symbol);
+        }
+        if (type == bgf::PlayerType::AI) {
+            switch (id) {
+            case GameId::FOUR_4X4:   return std::make_shared<bgf::FourSmartPlayer>(name, symbol);
+            case GameId::PYRAMID:    return std::make_shared<bgf::SmartPlayer>(name, symbol);
+            case GameId::SUS:        return std::make_shared<bgf::SUSMinimaxPlayer>(name, symbol);
+            case GameId::MISERE:     return std::make_shared<MiserMinimaxPlayer>(name, symbol);
+            case GameId::FNR:        return std::make_shared<bgf::FNRMinimaxPlayer>(name, symbol);
+            case GameId::DIAMOND:    return std::make_shared<DiamondMinimaxPlayer>(name, symbol);
+            case GameId::CLASSIC_XO: return std::make_shared<XOMinimaxPlayer>(name, symbol);
+            default:                 return std::make_shared<bgf::RandomPlayer<char>>(name, symbol);
+            }
+        }
+        return std::make_shared<bgf::Player<char>>(name, symbol, bgf::PlayerType::HUMAN);
+    }
+
+    std::array<char, 2> PlayerSymbols(GameId id) {
+        if (id == GameId::NUMERICAL) return { static_cast<char>(1), static_cast<char>(2) };
+        if (id == GameId::SUS)       return { 'S', 'U' };
+        if (id == GameId::WORD)      return { 'A', 'A' };
+        return { 'X', 'O' };
+    }
+
+    // ==================== Layout & Screen Updates ====================
+
+    void ApplyBoardLayout(HWND hwnd) {
+        const GameSpec& spec = CurrentSpec();
+
+        // Hide all pooled cells first
+        for (int r = 0; r < 7; ++r) {
+            for (int c = 0; c < 7; ++c) {
+                ShowWindow(g_cellBtns[r][c], SW_HIDE);
+            }
+        }
+
+        // Center board inside (x: 300..920, y: 148..592)
+        const int areaLeft = 300, areaTop = 148, areaW = 620, areaH = 444;
+        int totalW = spec.cols * spec.cellSize + (spec.cols - 1) * spec.cellGap;
+        int totalH = spec.rows * spec.cellSize + (spec.rows - 1) * spec.cellGap;
+        int startX = areaLeft + (areaW - totalW) / 2;
+        int startY = areaTop + (areaH - totalH) / 2;
+
+        g_drawFnrFrame = (g_currentGame == GameId::FNR);
+        g_boardFrameRect = { startX - 10, startY - 10, startX + totalW + 10, startY + totalH + 10 };
+
+        for (int r = 0; r < spec.rows; ++r) {
+            for (int c = 0; c < spec.cols; ++c) {
+                if (!IsValidCell(g_currentGame, r, c)) continue;
+                int x = startX + c * (spec.cellSize + spec.cellGap);
+                int y = startY + r * (spec.cellSize + spec.cellGap);
+                MoveWindow(g_cellBtns[r][c], x, y, spec.cellSize, spec.cellSize, TRUE);
+                ShowWindow(g_cellBtns[r][c], SW_SHOW);
+            }
+        }
+
+        // Show/hide Numerical digit tray
+        bool showDigits = (g_currentGame == GameId::NUMERICAL);
+        for (int d = 1; d <= 9; ++d) {
+            ShowWindow(g_digitBtns[d], showDigits ? SW_SHOW : SW_HIDE);
+        }
+
+        // Show/hide Word letter tray
+        bool showLetters = (g_currentGame == GameId::WORD);
+        for (int i = 0; i < 26; ++i) {
+            ShowWindow(g_letterBtns[i], showLetters ? SW_SHOW : SW_HIDE);
+        }
+
+        InvalidateRect(hwnd, nullptr, TRUE);
+    }
+
+    void UpdateScreen(HWND hwnd) {
+        if (!g_game) return;
+
+        bool isOver = (g_game->get_status() != bgf::GameStatus::IN_PROGRESS);
+        if (g_currentGame == GameId::NUMERICAL && !isOver) {
+            EnsureValidSelectedDigit();
+        }
+
+        RefreshBoardButtons();
+        RefreshPickerButtons();
+
+        if (isOver) {
+            KillTimer(hwnd, TIMER_AI);
+            std::string msg = g_game->get_status_message();
+
+            if (g_currentGame == GameId::FIVE_X_FIVE) {
+                const auto* b5 = dynamic_cast<const FiveByFiveBoard*>(&g_game->get_board());
+                if (b5) {
+                    msg += "   (X: " + std::to_string(b5->count_threes('X')) +
+                           "  |  O: " + std::to_string(b5->count_threes('O')) + ")";
+                }
+            } else if (g_currentGame == GameId::SUS) {
+                msg += "   (S: " + std::to_string(g_susScoreS) +
+                       "  |  U: " + std::to_string(g_susScoreU) + ")";
+            }
+
+            StatusTone tone = (g_game->get_status() == bgf::GameStatus::DRAW)
+                              ? StatusTone::DRAW : StatusTone::WIN;
+            SetStatus(msg, tone);
+            UpdateWindow(hwnd);
+
+            if (!g_gameOverShown) {
+                g_gameOverShown = true;
+                MessageBoxA(hwnd, msg.c_str(), "Game Over", MB_OK | MB_ICONINFORMATION);
+            }
+            return;
+        }
+
+        // Build in-progress status banner text
+        const bgf::Player<char>& cur = g_game->get_current_player();
+        bool isP1Turn = (g_game->get_board().get_n_moves() % 2 == 0);
+        // Note: Obstacles increments n_moves by 2 when spawning obstacles, which keeps parity intact
+        std::string text = "Turn: " + cur.get_name();
+
+        if (g_currentGame == GameId::NUMERICAL) {
+            text += isP1Turn ? "  [Odd: 1,3,5,7,9]" : "  [Even: 2,4,6,8]";
+            text += "   |   Selected: " + std::to_string(g_selectedDigit);
+        } else if (g_currentGame == GameId::WORD) {
+            text += std::string("   |   Selected letter: ") + g_selectedLetter;
+            if (!g_wordDicFound) {
+                text = "WARNING: dic.txt not found! Place dic.txt beside the project/exe.";
+            }
+        } else if (g_currentGame == GameId::FIVE_X_FIVE) {
+            const auto* b5 = dynamic_cast<const FiveByFiveBoard*>(&g_game->get_board());
+            text += std::string(" (") + cur.get_symbol() + ")";
+            if (b5) {
+                text += "   |   3s -> X: " + std::to_string(b5->count_threes('X')) +
+                        "  O: " + std::to_string(b5->count_threes('O')) +
+                        "   |   Move " + std::to_string(b5->get_n_moves()) + "/24";
+            }
+        } else if (g_currentGame == GameId::SUS) {
+            text += std::string(" (") + cur.get_symbol() + ")" +
+                    "   |   SUS Score -> S: " + std::to_string(g_susScoreS) +
+                    "  U: " + std::to_string(g_susScoreU);
         } else {
-            int size = 34, gap = 4, total = 13 * size + 12 * gap;
-            MoveWindow(h, MX + (MW - total) / 2 + (i % 13) * (size + gap),
-                       116 + (i / 13) * (size + 6), size, size, TRUE);
+            text += std::string(" (") + cur.get_symbol() + ")";
         }
-        ShowWindow(h, SW_SHOW);
-    }
-}
 
-// Numerical: only numbers the current player may play (right parity, unused)
-static void RefreshNumberChips() {
-    bool odd = g_game->get_current_player().get_symbol() == 1;
-    const auto& real = g_game->get_board().get_board_matrix();
-    bool used[10] = {};
-    for (const auto& row : real)
-        for (char ch : row)
-            if (ch >= '1' && ch <= '9') used[ch - '0'] = true;
-
-    char first = 0;
-    bool selStillOk = false;
-    for (int n = 1; n <= 9; ++n) {
-        bool ok = ((n % 2 == 1) == odd) && !used[n];
-        g_chipOn[n - 1] = ok;
-        if (ok && !first) first = char('0' + n);
-        if (ok && char('0' + n) == g_pickSel) selStillOk = true;
-    }
-    if (!selStillOk) g_pickSel = first;
-}
-
-// ---------------------------------------------------------------------------
-// Redraw everything from the framework's board
-// ---------------------------------------------------------------------------
-static void Refresh(const std::string& note) {
-    const GameDef& d = g_defs[g_cur];
-    const bgf::Board<char>& board = g_game->get_board();
-    auto disp = board.get_display_matrix();
-    const auto& real = board.get_board_matrix();
-    g_over = g_game->get_status() != bgf::GameStatus::IN_PROGRESS;
-
-    // find the cell that changed since last time = the move just played
-    for (int r = 0; r < d.rows; ++r)
-        for (int c = 0; c < d.cols; ++c)
-            if (real[r][c] != g_prev[r][c] && real[r][c] != ' ' && real[r][c] != '#') {
-                g_lastR = r; g_lastC = c;
-            }
-    g_prev = real;
-
-    for (int r = 0; r < d.rows; ++r) {
-        for (int c = 0; c < d.cols; ++c) {
-            if (d.visible && !d.visible(r, c)) continue;
-            char ch = disp[r][c];
-            // Memory: the display matrix is blank, so use occupancy from the real
-            // board; show '?' until the game ends, then reveal the marks.
-            if (d.hideMarks && real[r][c] != ' ') ch = g_over ? real[r][c] : '?';
-            g_shown[r][c] = ch;
+        if (cur.get_type() != bgf::PlayerType::HUMAN) {
+            text += "  —  thinking...";
+            SetStatus(text, StatusTone::WARN);
+        } else if (g_currentGame == GameId::WORD && !g_wordDicFound) {
+            SetStatus(text, StatusTone::WARN);
+        } else {
+            SetStatus(text, isP1Turn ? StatusTone::P1 : StatusTone::P2);
         }
     }
 
-    std::string msg;
-    if (g_over) msg = g_game->get_status_message();
-    else        msg = note + "Turn: " + g_game->get_current_player().get_name();
-
-    // 5x5: show the running count of three-in-a-rows (count_threes is public)
-    if (auto* five = dynamic_cast<const FiveByFiveBoard*>(&board))
-        msg += "    [X: " + std::to_string(five->count_threes('X')) +
-               "   O: " + std::to_string(five->count_threes('O')) + "]";
-
-    g_statusKind = !g_over ? 0 : (msg.find("Draw") != std::string::npos ? 2 : 1);
-    char cs = g_game->get_current_player().get_symbol();
-    g_dotColor = (d.picker == P_NUMBER) ? (cs == 1 ? ODD_COL : EVEN_COL) : MarkColor(cs, d);
-
-    if (d.picker == P_NUMBER) RefreshNumberChips();
-    SetStatus(msg);
-    InvalidateGrid();
-    InvalidateChips();
-}
-
-// ---------------------------------------------------------------------------
-// Start a new game with the selected board and opponent
-// ---------------------------------------------------------------------------
-static void StartGame(HWND hwnd) {
-    const GameDef& d = g_defs[g_cur];
-
-    if (d.picker == P_LETTER && !g_dicFound && !g_dicWarned) {      // only Word X-O needs the dictionary
-        g_dicWarned = true;
-        MessageBoxA(hwnd,
-            "dic.txt was not found next to the program or in its parent folders.\n"
-            "Word X-O cannot detect any word without it.",
-            "Dictionary missing", MB_OK | MB_ICONWARNING);
-    }
-
-    BoardPtr board = d.makeBoard();
-    PlayerPtr p1 = std::make_shared<bgf::Player<char>>(d.name1, d.sym1, bgf::PlayerType::HUMAN);
-    PlayerPtr p2;
-    std::string note;
-
-    if (g_mode == 0) {
-        p2 = std::make_shared<bgf::Player<char>>(d.name2, d.sym2, bgf::PlayerType::HUMAN);
-    } else if (g_mode == 2 && d.makeSmart) {
-        p2 = d.makeSmart("Smart AI", d.sym2);
-    } else {
-        p2 = std::make_shared<bgf::RandomPlayer<char>>("Computer", d.sym2);
-        if (g_mode == 2) note = "(no Smart AI for this game - using Random)  ";
-    }
-
-    g_game = std::make_unique<bgf::GameEngine<char>>(
-        board, std::array<PlayerPtr, 2>{ p1, p2 }, nullptr);   // nullptr UI: Windows draws the screen
-
-    for (auto& row : g_shown) for (char& ch : row) ch = ' ';
-    g_prev = g_game->get_board().get_board_matrix();
-    g_lastR = g_lastC = -1;
-    g_pickSel = (d.picker == P_LETTER) ? 'A' : 0;
-    for (bool& b : g_chipOn) b = true;
-
-    LayoutGrid();
-    LayoutChips();
-    Refresh(note);
-    RedrawWindow(hwnd, nullptr, nullptr, RDW_INVALIDATE | RDW_ALLCHILDREN);   // sidebar/mode highlight
-}
-
-// ---------------------------------------------------------------------------
-// A board button was clicked
-// ---------------------------------------------------------------------------
-static void OnCell(HWND hwnd, int r, int c) {
-    const GameDef& d = g_defs[g_cur];
-
-    if (g_over) { SetStatus("Game over - press New Game."); return; }
-    if (g_game->get_current_player().get_type() != bgf::PlayerType::HUMAN) return;
-
-    // Four-in-a-row: the click picks a column; find the lowest empty row in it
-    if (d.gravity) {
-        int row = -1;
-        for (int i = d.rows - 1; i >= 0; --i)
-            if (g_game->get_board().get_cell(i, c) == ' ') { row = i; break; }
-        if (row < 0) { SetStatus("That column is full."); return; }
-        r = row;
-    }
-
-    // The move's symbol is the player's symbol, except where the player chooses
-    // what to place (Numerical: a number, Word: a letter).
-    char sym = g_game->get_current_player().get_symbol();
-    if (d.picker != P_NONE) {
-        if (!g_pickSel) { SetStatus("Pick a value above first."); return; }
-        sym = g_pickSel;
-    }
-
-    // 1. Human move through the framework (board rules decide if it is legal)
-    if (!g_game->submit_move(bgf::Move<char>(r, c, sym))) {
-        SetStatus("Invalid move - try another cell.");
-        return;
-    }
-    Refresh("");
-
-    // 2. If it is now the computer's turn, let the framework play it
-    if (!g_over && g_game->get_current_player().get_type() != bgf::PlayerType::HUMAN) {
-        SetStatus("Computer is thinking...");
-        RedrawWindow(hwnd, nullptr, nullptr, RDW_UPDATENOW | RDW_ALLCHILDREN);
-        HCURSOR old = SetCursor(LoadCursor(nullptr, IDC_WAIT));
-        bool ok = g_game->step_ai();
-        SetCursor(old);
-        Refresh("");
-        if (!ok && !g_over) SetStatus("The computer could not find a move.");
-    }
-}
-
-// ---------------------------------------------------------------------------
-// Window procedure
-// ---------------------------------------------------------------------------
-static LRESULT CALLBACK WindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
-    switch (msg) {
-    case WM_CREATE: {
-        g_hwnd = hwnd;
-
-        for (size_t i = 0; i < g_defs.size(); ++i) {                // sidebar
-            g_sideBtn[i] = MakeBtn(hwnd, ID_GAME0 + (int)i);
-            MoveWindow(g_sideBtn[i], 12, 84 + (int)i * 40, SIDE_W - 24, 36, TRUE);
-            ShowWindow(g_sideBtn[i], SW_SHOW);
+    void MaybeScheduleAI(HWND hwnd) {
+        if (!g_game || g_game->get_status() != bgf::GameStatus::IN_PROGRESS) return;
+        if (g_game->get_current_player().get_type() != bgf::PlayerType::HUMAN) {
+            SetTimer(hwnd, TIMER_AI, 160, nullptr);
         }
-        for (int m = 0; m < 3; ++m) {                               // opponent selector
-            g_modeBtn[m] = MakeBtn(hwnd, ID_MODE0 + m);
-            MoveWindow(g_modeBtn[m], MX + m * 118, 20, 112, 38, TRUE);
-            ShowWindow(g_modeBtn[m], SW_SHOW);
-        }
-        HWND newBtn = MakeBtn(hwnd, ID_NEW);
-        MoveWindow(newBtn, MX + 356, 20, MW - 356, 38, TRUE);
-        ShowWindow(newBtn, SW_SHOW);
+    }
 
-        for (int i = 0; i < 26; ++i) g_chips[i] = MakeBtn(hwnd, ID_CHIP0 + i);
-        for (int r = 0; r < MAXR; ++r)
-            for (int c = 0; c < MAXC; ++c)
-                g_cells[r][c] = MakeBtn(hwnd, ID_CELL0 + r * MAXC + c);
+    void StartGame(HWND hwnd) {
+        KillTimer(hwnd, TIMER_AI);
+        g_aiBusy = false;
+        g_gameOverShown = false;
+        g_susScoreS = 0;
+        g_susScoreU = 0;
+        g_selectedDigit = 1;
+        g_selectedLetter = 'A';
+
+        if (g_currentGame == GameId::WORD) {
+            std::ifstream test("dic.txt");
+            g_wordDicFound = test.is_open();
+        } else {
+            g_wordDicFound = true;
+        }
+
+        const GameSpec& spec = CurrentSpec();
+        auto syms = PlayerSymbols(g_currentGame);
+        std::string p1Name = GetEditText(g_p1NameEdit, spec.p1DefaultName);
+        std::string p2Name = GetEditText(g_p2NameEdit, spec.p2DefaultName);
+        bgf::PlayerType p1Type = GetComboType(g_p1TypeCombo);
+        bgf::PlayerType p2Type = GetComboType(g_p2TypeCombo);
+
+        auto board = CreateBoard(g_currentGame);
+        auto p1 = CreatePlayer(g_currentGame, p1Name, syms[0], p1Type);
+        auto p2 = CreatePlayer(g_currentGame, p2Name, syms[1], p2Type);
+
+        std::array<std::shared_ptr<bgf::Player<char>>, 2> players = { p1, p2 };
+        g_game = std::make_unique<bgf::GameEngine<char>>(board, players, nullptr);
+
+        ApplyBoardLayout(hwnd);
+        UpdateScreen(hwnd);
+        UpdateWindow(hwnd);
+        MaybeScheduleAI(hwnd);
+    }
+
+    void SelectGame(HWND hwnd, GameId newGame) {
+        KillTimer(hwnd, TIMER_AI);
+        int oldP1 = static_cast<int>(SendMessageA(g_p1TypeCombo, CB_GETCURSEL, 0, 0));
+        int oldP2 = static_cast<int>(SendMessageA(g_p2TypeCombo, CB_GETCURSEL, 0, 0));
+
+        g_currentGame = newGame;
+        const GameSpec& spec = CurrentSpec();
+
+        SetWindowTextA(g_p1NameEdit, spec.p1DefaultName);
+        SetWindowTextA(g_p2NameEdit, spec.p2DefaultName);
+        PopulateTypeCombo(g_p1TypeCombo, spec.hasSmartAI, oldP1);
+        PopulateTypeCombo(g_p2TypeCombo, spec.hasSmartAI, oldP2);
+
+        for (int i = 0; i < NUM_GAMES; ++i) {
+            InvalidateRect(g_gameBtns[i], nullptr, FALSE);
+        }
 
         StartGame(hwnd);
-        return 0;
     }
 
-    case WM_DRAWITEM:
-        OnDrawItem((const DRAWITEMSTRUCT*)lParam);
-        return TRUE;
+    void HandleCellClick(HWND hwnd, int row, int col) {
+        if (!g_game || g_aiBusy) return;
+        if (g_game->get_status() != bgf::GameStatus::IN_PROGRESS) return;
+        if (g_game->get_current_player().get_type() != bgf::PlayerType::HUMAN) return;
+        if (!IsValidCell(g_currentGame, row, col)) return;
 
-    case WM_COMMAND: {
-        int id = LOWORD(wParam);
-        if (id >= ID_GAME0 && id < ID_GAME0 + (int)g_defs.size()) {
-            g_cur = id - ID_GAME0;
-            StartGame(hwnd);
-        } else if (id >= ID_MODE0 && id < ID_MODE0 + 3) {
-            g_mode = id - ID_MODE0;
-            StartGame(hwnd);
-        } else if (id == ID_NEW) {
-            StartGame(hwnd);
-        } else if (id >= ID_CHIP0 && id < ID_CHIP0 + 26) {
-            int i = id - ID_CHIP0;
-            if (g_chipOn[i]) {
-                g_pickSel = (g_defs[g_cur].picker == P_NUMBER) ? char('1' + i) : char('A' + i);
-                InvalidateChips();
+        // Connect Four (FNR): clicking any slot in a column drops to the lowest empty row
+        if (g_currentGame == GameId::FNR) {
+            int dropRow = -1;
+            for (int r = 5; r >= 0; --r) {
+                if (g_game->get_board().get_cell(r, col) == ' ') {
+                    dropRow = r;
+                    break;
+                }
             }
-        } else if (id >= ID_CELL0 && id < ID_CELL0 + MAXR * MAXC) {
-            OnCell(hwnd, (id - ID_CELL0) / MAXC, (id - ID_CELL0) % MAXC);
+            if (dropRow == -1) {
+                SetStatus("Column is full! Choose another column.", StatusTone::WARN);
+                return;
+            }
+            row = dropRow;
         }
-        return 0;
+
+        char moveSym = g_game->get_current_player().get_symbol();
+        if (g_currentGame == GameId::NUMERICAL) {
+            moveSym = static_cast<char>('0' + g_selectedDigit);
+        } else if (g_currentGame == GameId::WORD) {
+            moveSym = g_selectedLetter;
+        }
+
+        std::vector<std::vector<char>> prevMatrix;
+        if (g_currentGame == GameId::SUS) {
+            prevMatrix = g_game->get_board().get_board_matrix();
+        }
+
+        if (g_game->submit_move(bgf::Move<char>(row, col, moveSym))) {
+            if (g_currentGame == GameId::SUS) {
+                UpdateSUSScoreFromDiff(prevMatrix, g_game->get_board().get_board_matrix());
+            }
+            UpdateScreen(hwnd);
+            UpdateWindow(hwnd);
+            MaybeScheduleAI(hwnd);
+        } else if (g_game->get_status() == bgf::GameStatus::IN_PROGRESS) {
+            if (g_currentGame == GameId::NUMERICAL) {
+                SetStatus("Invalid move! Pick an empty cell and an unused digit of this turn's parity.",
+                          StatusTone::WARN);
+            } else {
+                SetStatus("Cell already taken! Try another square.", StatusTone::WARN);
+            }
+        }
     }
 
-    case WM_ERASEBKGND:
-        return 1;                                   // everything is painted in WM_PAINT
+    void HandleCharShortcut(HWND hwnd, char ch) {
+        if (!g_game || g_game->get_status() != bgf::GameStatus::IN_PROGRESS) return;
+        if (g_currentGame == GameId::NUMERICAL && ch >= '1' && ch <= '9') {
+            int d = ch - '0';
+            if (((d % 2 == 1) == IsNumericalOddTurn()) && !IsDigitUsed(d)) {
+                g_selectedDigit = d;
+                UpdateScreen(hwnd);
+            }
+        } else if (g_currentGame == GameId::WORD && std::isalpha(static_cast<unsigned char>(ch))) {
+            g_selectedLetter = static_cast<char>(std::toupper(static_cast<unsigned char>(ch)));
+            UpdateScreen(hwnd);
+        }
+    }
 
-    case WM_PAINT: {
+    // ==================== Owner-Draw Rendering ====================
+
+    void FillRoundRect(HDC hdc, const RECT& rc, int radius, COLORREF fillCol, COLORREF borderCol, int penW = 1) {
+        HBRUSH br = CreateSolidBrush(fillCol);
+        HPEN pen = CreatePen(PS_SOLID, penW, borderCol);
+        HGDIOBJ oldBr = SelectObject(hdc, br);
+        HGDIOBJ oldPen = SelectObject(hdc, pen);
+        RoundRect(hdc, rc.left, rc.top, rc.right, rc.bottom, radius, radius);
+        SelectObject(hdc, oldBr);
+        SelectObject(hdc, oldPen);
+        DeleteObject(br);
+        DeleteObject(pen);
+    }
+
+    void DrawGameMenuButton(DRAWITEMSTRUCT* dis, int gameIdx) {
+        HDC hdc = dis->hDC;
+        RECT rc = dis->rcItem;
+        bool active = (static_cast<int>(g_currentGame) == gameIdx);
+        bool pressed = (dis->itemState & ODS_SELECTED) != 0;
+
+        COLORREF bg = active ? COL_ACCENT : (pressed ? COL_SIDEBAR_HI : COL_SIDEBAR);
+        FillRoundRect(hdc, rc, 8, bg, bg, 1);
+
+        if (active) {
+            RECT bar = { rc.left + 3, rc.top + 6, rc.left + 7, rc.bottom - 6 };
+            FillRoundRect(hdc, bar, 3, COL_ACCENT_LT, COL_ACCENT_LT, 1);
+        }
+
+        SetBkMode(hdc, TRANSPARENT);
+        SetTextColor(hdc, active ? RGB(255, 255, 255) : COL_TEXT_LIGHT);
+        SelectObject(hdc, active ? g_fontUIBold : g_fontUI);
+
+        RECT textRc = { rc.left + 14, rc.top, rc.right - 6, rc.bottom };
+        DrawTextA(hdc, GAME_SPECS[gameIdx].menuLabel, -1, &textRc,
+                  DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+    }
+
+    void DrawStartButton(DRAWITEMSTRUCT* dis) {
+        HDC hdc = dis->hDC;
+        bool pressed = (dis->itemState & ODS_SELECTED) != 0;
+        COLORREF bg = pressed ? COL_ACCENT_DK : COL_ACCENT;
+        FillRoundRect(hdc, dis->rcItem, 10, bg, bg, 1);
+
+        SetBkMode(hdc, TRANSPARENT);
+        SetTextColor(hdc, RGB(255, 255, 255));
+        SelectObject(hdc, g_fontUIBold);
+        DrawTextA(hdc, "New Game / Start", -1, &dis->rcItem,
+                  DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    }
+
+    void DrawDigitButton(DRAWITEMSTRUCT* dis, int digit) {
+        HDC hdc = dis->hDC;
+        bool isOver = !g_game || (g_game->get_status() != bgf::GameStatus::IN_PROGRESS);
+        bool rightParity = ((digit % 2 == 1) == IsNumericalOddTurn());
+        bool used = IsDigitUsed(digit);
+        bool enabled = !isOver && rightParity && !used;
+        bool selected = enabled && (g_selectedDigit == digit);
+        bool isOdd = (digit % 2 == 1);
+
+        COLORREF bg = RGB(255, 255, 255);
+        COLORREF bdr = isOdd ? COL_P1_BORDER : COL_P2_BORDER;
+        COLORREF txt = isOdd ? COL_P1_TEXT : COL_P2_TEXT;
+
+        if (!enabled) {
+            bg = RGB(226, 232, 240);
+            bdr = RGB(203, 213, 225);
+            txt = RGB(148, 163, 184);
+        } else if (selected) {
+            bg = isOdd ? COL_ACCENT : COL_P2_TEXT;
+            bdr = bg;
+            txt = RGB(255, 255, 255);
+        }
+
+        FillRoundRect(hdc, dis->rcItem, 8, bg, bdr, selected ? 2 : 1);
+        SetBkMode(hdc, TRANSPARENT);
+        SetTextColor(hdc, txt);
+        SelectObject(hdc, g_fontUIBold);
+        char label[2] = { static_cast<char>('0' + digit), '\0' };
+        DrawTextA(hdc, label, -1, &dis->rcItem, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    }
+
+    void DrawLetterButton(DRAWITEMSTRUCT* dis, int idx) {
+        HDC hdc = dis->hDC;
+        char ch = static_cast<char>('A' + idx);
+        bool isOver = !g_game || (g_game->get_status() != bgf::GameStatus::IN_PROGRESS);
+        bool selected = !isOver && (g_selectedLetter == ch);
+
+        COLORREF bg = isOver ? RGB(226, 232, 240) : (selected ? COL_WORD_TEXT : RGB(255, 255, 255));
+        COLORREF bdr = isOver ? COL_BORDER : (selected ? COL_WORD_TEXT : COL_WORD_BDR);
+        COLORREF txt = isOver ? RGB(148, 163, 184) : (selected ? RGB(255, 255, 255) : COL_WORD_TEXT);
+
+        FillRoundRect(hdc, dis->rcItem, 6, bg, bdr, 1);
+        SetBkMode(hdc, TRANSPARENT);
+        SetTextColor(hdc, txt);
+        SelectObject(hdc, g_fontSmall);
+        char label[2] = { ch, '\0' };
+        DrawTextA(hdc, label, -1, &dis->rcItem, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    }
+
+    void DrawCellButton(DRAWITEMSTRUCT* dis, int row, int col) {
+        HDC hdc = dis->hDC;
+        RECT rc = dis->rcItem;
+        bool pressed = (dis->itemState & ODS_SELECTED) != 0;
+
+        char ch = ' ';
+        bool isOver = true;
+        if (g_game) {
+            isOver = (g_game->get_status() != bgf::GameStatus::IN_PROGRESS);
+            ch = g_game->get_board().get_cell(row, col);
+        }
+
+        // Memory X-O hides occupied marks until the game finishes
+        bool hiddenMark = (g_currentGame == GameId::MEMORY && !isOver && ch != ' ');
+        if (hiddenMark) ch = '?';
+
+        // Special circular slot styling for Connect Four (FNR)
+        if (g_currentGame == GameId::FNR) {
+            HBRUSH frameBr = CreateSolidBrush(COL_FNR_FRAME);
+            FillRect(hdc, &rc, frameBr);
+            DeleteObject(frameBr);
+
+            COLORREF discCol = RGB(255, 255, 255);
+            if (ch == 'X') discCol = COL_FNR_P1;
+            else if (ch == 'O') discCol = COL_FNR_P2;
+            else if (pressed) discCol = RGB(219, 234, 254);
+
+            HBRUSH dBr = CreateSolidBrush(discCol);
+            HPEN dPen = CreatePen(PS_SOLID, 2, RGB(23, 37, 84));
+            HGDIOBJ oldBr = SelectObject(hdc, dBr);
+            HGDIOBJ oldPen = SelectObject(hdc, dPen);
+            Ellipse(hdc, rc.left + 4, rc.top + 4, rc.right - 4, rc.bottom - 4);
+            SelectObject(hdc, oldBr);
+            SelectObject(hdc, oldPen);
+            DeleteObject(dBr);
+            DeleteObject(dPen);
+
+            if (ch != ' ') {
+                SetBkMode(hdc, TRANSPARENT);
+                SetTextColor(hdc, RGB(255, 255, 255));
+                SelectObject(hdc, g_fontCellSmall);
+                char label[2] = { ch, '\0' };
+                DrawTextA(hdc, label, -1, &rc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+            }
+            return;
+        }
+
+        COLORREF bg = pressed ? RGB(226, 232, 240) : RGB(255, 255, 255);
+        COLORREF bdr = COL_BORDER;
+        COLORREF txt = COL_TEXT_DARK;
+
+        if (hiddenMark) {
+            bg = COL_MEM_BG; bdr = COL_MEM_BDR; txt = COL_MEM_TEXT;
+        } else if (ch == '#') {
+            bg = COL_OBS_BG; bdr = RGB(30, 41, 59); txt = COL_OBS_TEXT;
+        } else if (g_currentGame == GameId::WORD && ch != ' ') {
+            bg = COL_WORD_BG; bdr = COL_WORD_BDR; txt = COL_WORD_TEXT;
+        } else if (ch == 'X' || ch == 'S' || ch == '1' || ch == '3' || ch == '5' || ch == '7' || ch == '9') {
+            bg = COL_P1_BG; bdr = COL_P1_BORDER; txt = COL_P1_TEXT;
+        } else if (ch == 'O' || ch == 'U' || ch == '2' || ch == '4' || ch == '6' || ch == '8') {
+            bg = COL_P2_BG; bdr = COL_P2_BORDER; txt = COL_P2_TEXT;
+        }
+
+        FillRoundRect(hdc, rc, 10, bg, bdr, (ch == ' ') ? 1 : 2);
+
+        if (ch != ' ') {
+            const GameSpec& spec = CurrentSpec();
+            HFONT f = (spec.cellSize >= 110) ? g_fontCellBig :
+                      (spec.cellSize >= 90)  ? g_fontCellMed : g_fontCellSmall;
+            SetBkMode(hdc, TRANSPARENT);
+            SetTextColor(hdc, txt);
+            SelectObject(hdc, f);
+            char label[2] = { ch, '\0' };
+            DrawTextA(hdc, label, -1, &rc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        }
+    }
+
+    // ==================== Main Window Painting ====================
+
+    void PaintWindow(HWND hwnd) {
         PAINTSTRUCT ps;
         HDC hdc = BeginPaint(hwnd, &ps);
-        RECT cr; GetClientRect(hwnd, &cr);
-        int Wd = cr.right, Ht = cr.bottom;
 
-        HDC mem = CreateCompatibleDC(hdc);                          // draw off-screen: no flicker
-        HBITMAP bmp = CreateCompatibleBitmap(hdc, Wd, Ht);
-        HGDIOBJ oldBmp = SelectObject(mem, bmp);
-        {
-            gp::Graphics g(mem);
-            g.SetSmoothingMode(gp::SmoothingModeAntiAlias);
-            g.SetTextRenderingHint(gp::TextRenderingHintAntiAlias);
+        // Background regions
+        RECT sidebarRc = { 0, 0, SIDEBAR_W, CLIENT_H };
+        FillRect(hdc, &sidebarRc, g_brSidebar);
 
-            FillBox(g, (float)Wd, (float)Ht, BG);
-            gp::SolidBrush sb(SIDE);
-            g.FillRectangle(&sb, 0.0f, 0.0f, (float)SIDE_W, (float)Ht);
-            Txt(g, L"Board Games", gp::RectF(20, 18, SIDE_W - 30, 34), 24, TEXT, true, gp::StringAlignmentNear);
-            Txt(g, L"CS213  -  Assignment 3", gp::RectF(20, 50, SIDE_W - 30, 20), 12, MUTED, false, gp::StringAlignmentNear);
+        RECT canvasRc = { SIDEBAR_W, 0, CLIENT_W, CLIENT_H };
+        FillRect(hdc, &canvasRc, g_brCanvas);
 
-            gp::RectF sr((float)g_statusRc.left, (float)g_statusRc.top,
-                         (float)(g_statusRc.right - g_statusRc.left),
-                         (float)(g_statusRc.bottom - g_statusRc.top));
-            FillRound(g, sr, 12, g_statusKind == 0 ? CARD : (g_statusKind == 1 ? GOOD : AMBER));
-            if (g_statusKind == 0) {
-                gp::SolidBrush dot(g_dotColor);
-                g.FillEllipse(&dot, sr.X + 16, sr.Y + sr.Height / 2 - 6, 12.0f, 12.0f);
-            }
-            Txt(g, W(g_statusText), sr, 16, g_statusKind == 0 ? TEXT : WHITE, true);
+        SetBkMode(hdc, TRANSPARENT);
+
+        // Sidebar brand header
+        SetTextColor(hdc, RGB(255, 255, 255));
+        SelectObject(hdc, g_fontTitle);
+        RECT brandTitleRc = { 18, 12, SIDEBAR_W - 12, 40 };
+        DrawTextA(hdc, "FCAI Board Games", -1, &brandTitleRc, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+
+        SetTextColor(hdc, COL_TEXT_SUB);
+        SelectObject(hdc, g_fontSmall);
+        RECT brandSubRc = { 18, 39, SIDEBAR_W - 12, 58 };
+        DrawTextA(hdc, "CS213 OOP Suite  •  Win32 GUI", -1, &brandSubRc, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+
+        // Sidebar divider lines
+        HPEN divPen = CreatePen(PS_SOLID, 1, RGB(45, 58, 92));
+        HGDIOBJ oldPen = SelectObject(hdc, divPen);
+        MoveToEx(hdc, 16, 66, nullptr);
+        LineTo(hdc, SIDEBAR_W - 16, 66);
+        MoveToEx(hdc, 16, 505, nullptr);
+        LineTo(hdc, SIDEBAR_W - 16, 505);
+        SelectObject(hdc, oldPen);
+        DeleteObject(divPen);
+
+        // Sidebar Player Setup labels
+        const GameSpec& spec = CurrentSpec();
+        SetTextColor(hdc, COL_TEXT_SUB);
+        SelectObject(hdc, g_fontSection);
+        RECT secRc = { 16, 512, SIDEBAR_W - 16, 528 };
+        DrawTextA(hdc, "PLAYER SETUP", -1, &secRc, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+
+        SetTextColor(hdc, COL_TEXT_LIGHT);
+        SelectObject(hdc, g_fontSmall);
+        RECT p1LblRc = { 16, 535, 70, 558 };
+        RECT p2LblRc = { 16, 569, 70, 592 };
+        DrawTextA(hdc, spec.p1Label, -1, &p1LblRc, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+        DrawTextA(hdc, spec.p2Label, -1, &p2LblRc, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+
+        // AI availability caption under Start button
+        SetTextColor(hdc, spec.hasSmartAI ? RGB(134, 239, 172) : COL_TEXT_SUB);
+        SelectObject(hdc, g_fontSmall);
+        RECT aiCapRc = { 16, 648, SIDEBAR_W - 16, 668 };
+        DrawTextA(hdc, spec.hasSmartAI ? "Smart AI: Available for this game"
+                                       : "Players: Human & Random Bot",
+                  -1, &aiCapRc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+
+        // Header card on right canvas
+        RECT headerCard = { 300, 16, 920, 82 };
+        FillRoundRect(hdc, headerCard, 12, COL_CARD, RGB(226, 232, 240), 1);
+
+        SetTextColor(hdc, COL_TEXT_DARK);
+        SelectObject(hdc, g_fontTitle);
+        RECT titleRc = { 318, 23, 904, 50 };
+        DrawTextA(hdc, spec.title, -1, &titleRc, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+
+        SetTextColor(hdc, COL_TEXT_MUTED);
+        SelectObject(hdc, g_fontSubtitle);
+        RECT rulesRc = { 318, 50, 904, 74 };
+        DrawTextA(hdc, spec.rules, -1, &rulesRc, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+
+        // Status banner
+        COLORREF sBg = RGB(219, 234, 254), sBdr = RGB(147, 197, 253), sTxt = RGB(30, 64, 175);
+        switch (g_statusTone) {
+        case StatusTone::P2:   sBg = RGB(255, 228, 230); sBdr = RGB(253, 164, 175); sTxt = RGB(159, 18, 57); break;
+        case StatusTone::WIN:  sBg = RGB(209, 250, 229); sBdr = RGB(110, 231, 183); sTxt = RGB(6, 95, 70); break;
+        case StatusTone::DRAW: sBg = RGB(226, 232, 240); sBdr = RGB(203, 213, 225); sTxt = RGB(51, 65, 85); break;
+        case StatusTone::WARN: sBg = RGB(254, 243, 199); sBdr = RGB(252, 211, 77);  sTxt = RGB(146, 64, 14); break;
+        default: break;
         }
-        BitBlt(hdc, ps.rcPaint.left, ps.rcPaint.top,
-               ps.rcPaint.right - ps.rcPaint.left, ps.rcPaint.bottom - ps.rcPaint.top,
-               mem, ps.rcPaint.left, ps.rcPaint.top, SRCCOPY);
-        SelectObject(mem, oldBmp);
-        DeleteObject(bmp);
-        DeleteDC(mem);
+        FillRoundRect(hdc, g_statusRect, 10, sBg, sBdr, 1);
+        SetTextColor(hdc, sTxt);
+        SelectObject(hdc, g_fontUIBold);
+        DrawTextA(hdc, g_statusText.c_str(), -1, &g_statusRect, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+
+        // Connect Four blue frame behind the 6x7 grid
+        if (g_drawFnrFrame) {
+            FillRoundRect(hdc, g_boardFrameRect, 14, COL_FNR_FRAME, RGB(23, 37, 84), 2);
+        }
+
+        // Bottom tray label / footer hint
+        if (g_currentGame == GameId::NUMERICAL) {
+            SetTextColor(hdc, COL_TEXT_MUTED);
+            SelectObject(hdc, g_fontSmall);
+            RECT digLbl = { 300, 604, 920, 622 };
+            DrawTextA(hdc, "Pick an unused number (Odd on P1 turn, Even on P2 turn) — or press keys 1-9:",
+                      -1, &digLbl, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        } else if (spec.footerHint[0] != '\0') {
+            SetTextColor(hdc, COL_TEXT_MUTED);
+            SelectObject(hdc, g_fontSubtitle);
+            RECT footRc = { 300, 616, 920, 648 };
+            DrawTextA(hdc, spec.footerHint, -1, &footRc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        }
+
         EndPaint(hwnd, &ps);
-        return 0;
     }
 
-    case WM_DESTROY:
-        PostQuitMessage(0);
-        return 0;
+    // ==================== Window Procedure ====================
+
+    LRESULT CALLBACK WindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+        if (msg == WM_CREATE) {
+            g_mainHwnd = hwnd;
+
+            // Fonts
+            g_fontTitle     = CreateFontA(21, 0, 0, 0, FW_BOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, "Segoe UI");
+            g_fontSubtitle  = CreateFontA(14, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, "Segoe UI");
+            g_fontSection   = CreateFontA(12, 0, 0, 0, FW_BOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, "Segoe UI");
+            g_fontUI        = CreateFontA(15, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, "Segoe UI");
+            g_fontUIBold    = CreateFontA(15, 0, 0, 0, FW_BOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, "Segoe UI");
+            g_fontSmall     = CreateFontA(13, 0, 0, 0, FW_BOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, "Segoe UI");
+            g_fontCellBig   = CreateFontA(52, 0, 0, 0, FW_BOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, "Segoe UI");
+            g_fontCellMed   = CreateFontA(38, 0, 0, 0, FW_BOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, "Segoe UI");
+            g_fontCellSmall = CreateFontA(25, 0, 0, 0, FW_BOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, "Segoe UI");
+
+            // Brushes
+            g_brSidebar = CreateSolidBrush(COL_SIDEBAR);
+            g_brCanvas  = CreateSolidBrush(COL_CANVAS);
+            g_brCard    = CreateSolidBrush(COL_CARD);
+
+            // Sidebar game buttons
+            for (int i = 0; i < NUM_GAMES; ++i) {
+                g_gameBtns[i] = CreateWindowA("BUTTON", GAME_SPECS[i].menuLabel,
+                    WS_VISIBLE | WS_CHILD | BS_OWNERDRAW,
+                    12, 78 + i * 35, SIDEBAR_W - 24, 32,
+                    hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(ID_GAME_BASE + i)), nullptr, nullptr);
+            }
+
+            // Player setup controls
+            g_p1NameEdit = CreateWindowA("EDIT", "Player X",
+                WS_VISIBLE | WS_CHILD | WS_BORDER | ES_AUTOHSCROLL,
+                72, 534, 90, 24, hwnd, reinterpret_cast<HMENU>(ID_P1_NAME), nullptr, nullptr);
+            SendMessageA(g_p1NameEdit, WM_SETFONT, reinterpret_cast<WPARAM>(g_fontUI), TRUE);
+
+            g_p1TypeCombo = CreateWindowA("COMBOBOX", "",
+                WS_VISIBLE | WS_CHILD | CBS_DROPDOWNLIST | WS_VSCROLL,
+                168, 534, 96, 120, hwnd, reinterpret_cast<HMENU>(ID_P1_TYPE), nullptr, nullptr);
+            SendMessageA(g_p1TypeCombo, WM_SETFONT, reinterpret_cast<WPARAM>(g_fontUI), TRUE);
+
+            g_p2NameEdit = CreateWindowA("EDIT", "Player O",
+                WS_VISIBLE | WS_CHILD | WS_BORDER | ES_AUTOHSCROLL,
+                72, 568, 90, 24, hwnd, reinterpret_cast<HMENU>(ID_P2_NAME), nullptr, nullptr);
+            SendMessageA(g_p2NameEdit, WM_SETFONT, reinterpret_cast<WPARAM>(g_fontUI), TRUE);
+
+            g_p2TypeCombo = CreateWindowA("COMBOBOX", "",
+                WS_VISIBLE | WS_CHILD | CBS_DROPDOWNLIST | WS_VSCROLL,
+                168, 568, 96, 120, hwnd, reinterpret_cast<HMENU>(ID_P2_TYPE), nullptr, nullptr);
+            SendMessageA(g_p2TypeCombo, WM_SETFONT, reinterpret_cast<WPARAM>(g_fontUI), TRUE);
+
+            g_startBtn = CreateWindowA("BUTTON", "New Game / Start",
+                WS_VISIBLE | WS_CHILD | BS_OWNERDRAW,
+                16, 606, SIDEBAR_W - 32, 38,
+                hwnd, reinterpret_cast<HMENU>(ID_START_BTN), nullptr, nullptr);
+
+            // Reusable 7x7 board cell button pool
+            for (int r = 0; r < 7; ++r) {
+                for (int c = 0; c < 7; ++c) {
+                    int id = ID_CELL_BASE + r * 7 + c;
+                    g_cellBtns[r][c] = CreateWindowA("BUTTON", "",
+                        WS_CHILD | BS_OWNERDRAW,
+                        0, 0, 50, 50,
+                        hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)), nullptr, nullptr);
+                }
+            }
+
+            // Numerical digit buttons (1,3,5,7,9 | 2,4,6,8)
+            int xCur = 379;
+            for (int i = 0; i < 9; ++i) {
+                int d = DIGIT_ORDER[i];
+                if (i == 5) xCur += 18; // gap separating Odd and Even groups
+                g_digitBtns[d] = CreateWindowA("BUTTON", "",
+                    WS_CHILD | BS_OWNERDRAW,
+                    xCur, 626, 44, 34,
+                    hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(ID_DIGIT_BASE + d)), nullptr, nullptr);
+                xCur += 50;
+            }
+
+            // Word letter buttons (A-M row 1, N-Z row 2)
+            for (int i = 0; i < 26; ++i) {
+                int row = i / 13;
+                int col = i % 13;
+                int x = 346 + col * 41;
+                int y = 604 + row * 32;
+                g_letterBtns[i] = CreateWindowA("BUTTON", "",
+                    WS_CHILD | BS_OWNERDRAW,
+                    x, y, 36, 27,
+                    hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(ID_LETTER_BASE + i)), nullptr, nullptr);
+            }
+
+            // Default startup: Classic X-O (Human vs Smart AI)
+            PopulateTypeCombo(g_p1TypeCombo, true, 0);
+            PopulateTypeCombo(g_p2TypeCombo, true, 2);
+            SelectGame(hwnd, GameId::CLASSIC_XO);
+            return 0;
+        }
+
+        if (msg == WM_DRAWITEM) {
+            auto* dis = reinterpret_cast<DRAWITEMSTRUCT*>(lParam);
+            if (!dis) return FALSE;
+            int id = static_cast<int>(dis->CtlID);
+
+            if (id >= ID_GAME_BASE && id < ID_GAME_BASE + NUM_GAMES) {
+                DrawGameMenuButton(dis, id - ID_GAME_BASE);
+                return TRUE;
+            }
+            if (id == ID_START_BTN) {
+                DrawStartButton(dis);
+                return TRUE;
+            }
+            if (id >= ID_DIGIT_BASE + 1 && id <= ID_DIGIT_BASE + 9) {
+                DrawDigitButton(dis, id - ID_DIGIT_BASE);
+                return TRUE;
+            }
+            if (id >= ID_LETTER_BASE && id < ID_LETTER_BASE + 26) {
+                DrawLetterButton(dis, id - ID_LETTER_BASE);
+                return TRUE;
+            }
+            if (id >= ID_CELL_BASE && id < ID_CELL_BASE + 49) {
+                int idx = id - ID_CELL_BASE;
+                DrawCellButton(dis, idx / 7, idx % 7);
+                return TRUE;
+            }
+            return FALSE;
+        }
+
+        if (msg == WM_COMMAND) {
+            int id = LOWORD(wParam);
+            int code = HIWORD(wParam);
+            if (code != BN_CLICKED) return 0;
+
+            if (id >= ID_GAME_BASE && id < ID_GAME_BASE + NUM_GAMES) {
+                SelectGame(hwnd, static_cast<GameId>(id - ID_GAME_BASE));
+                return 0;
+            }
+            if (id == ID_START_BTN) {
+                StartGame(hwnd);
+                return 0;
+            }
+            if (id >= ID_DIGIT_BASE + 1 && id <= ID_DIGIT_BASE + 9) {
+                int d = id - ID_DIGIT_BASE;
+                if (g_currentGame == GameId::NUMERICAL &&
+                    ((d % 2 == 1) == IsNumericalOddTurn()) && !IsDigitUsed(d)) {
+                    g_selectedDigit = d;
+                    UpdateScreen(hwnd);
+                }
+                return 0;
+            }
+            if (id >= ID_LETTER_BASE && id < ID_LETTER_BASE + 26) {
+                g_selectedLetter = static_cast<char>('A' + (id - ID_LETTER_BASE));
+                UpdateScreen(hwnd);
+                return 0;
+            }
+            if (id >= ID_CELL_BASE && id < ID_CELL_BASE + 49) {
+                int idx = id - ID_CELL_BASE;
+                HandleCellClick(hwnd, idx / 7, idx % 7);
+                return 0;
+            }
+            return 0;
+        }
+
+        if (msg == WM_TIMER && wParam == TIMER_AI) {
+            KillTimer(hwnd, TIMER_AI);
+            if (!g_game || g_game->get_status() != bgf::GameStatus::IN_PROGRESS) return 0;
+            if (g_game->get_current_player().get_type() == bgf::PlayerType::HUMAN) return 0;
+
+            std::vector<std::vector<char>> prevMatrix;
+            if (g_currentGame == GameId::SUS) {
+                prevMatrix = g_game->get_board().get_board_matrix();
+            }
+
+            g_aiBusy = true;
+            bool moved = g_game->step_ai();
+            g_aiBusy = false;
+
+            if (moved && g_currentGame == GameId::SUS) {
+                UpdateSUSScoreFromDiff(prevMatrix, g_game->get_board().get_board_matrix());
+            }
+
+            UpdateScreen(hwnd);
+            UpdateWindow(hwnd);
+            if (moved) {
+                MaybeScheduleAI(hwnd);
+            }
+            return 0;
+        }
+
+        if (msg == WM_PAINT) {
+            PaintWindow(hwnd);
+            return 0;
+        }
+
+        if (msg == WM_ERASEBKGND) {
+            return 1; // PaintWindow fills the entire client area (reduces flicker)
+        }
+
+        if (msg == WM_DESTROY) {
+            KillTimer(hwnd, TIMER_AI);
+            DeleteObject(g_fontTitle);
+            DeleteObject(g_fontSubtitle);
+            DeleteObject(g_fontSection);
+            DeleteObject(g_fontUI);
+            DeleteObject(g_fontUIBold);
+            DeleteObject(g_fontSmall);
+            DeleteObject(g_fontCellBig);
+            DeleteObject(g_fontCellMed);
+            DeleteObject(g_fontCellSmall);
+            DeleteObject(g_brSidebar);
+            DeleteObject(g_brCanvas);
+            DeleteObject(g_brCard);
+            PostQuitMessage(0);
+            return 0;
+        }
+
+        return DefWindowProcA(hwnd, msg, wParam, lParam);
     }
-    return DefWindowProcA(hwnd, msg, wParam, lParam);
-}
+
+} // namespace
 
 int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE, LPSTR, int nCmdShow) {
-    std::srand((unsigned)std::time(nullptr));   // Word X-O's random letters use rand()
-    FindDictionary();                           // make dic.txt reachable (see above)
-    BuildGames();
-
-    gp::GdiplusStartupInput gsi;
-    ULONG_PTR gdiToken = 0;
-    gp::GdiplusStartup(&gdiToken, &gsi, nullptr);
+    std::srand(static_cast<unsigned>(std::time(nullptr))); // seeds WordTicTacToeBoard::get_valid_moves
 
     WNDCLASSA wc = {};
     wc.lpfnWndProc = WindowProc;
     wc.hInstance = hInstance;
+    wc.lpszClassName = "FCAIBoardGamesGUI";
     wc.hCursor = LoadCursor(nullptr, IDC_ARROW);
-    wc.lpszClassName = "BoardGamesWindow";
-    wc.hbrBackground = nullptr;                 // we paint the background ourselves
+    wc.hbrBackground = nullptr;
     RegisterClassA(&wc);
 
-    DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_CLIPCHILDREN;
+    DWORD style = (WS_OVERLAPPEDWINDOW & ~WS_THICKFRAME & ~WS_MAXIMIZEBOX) | WS_CLIPCHILDREN;
     RECT rc = { 0, 0, CLIENT_W, CLIENT_H };
     AdjustWindowRect(&rc, style, FALSE);
 
-    HWND hwnd = CreateWindowA("BoardGamesWindow", "FCAI Board Games", style,
-        CW_USEDEFAULT, CW_USEDEFAULT, rc.right - rc.left, rc.bottom - rc.top,
+    HWND hwnd = CreateWindowA("FCAIBoardGamesGUI", "FCAI Board Games — CS213 GUI",
+        style, CW_USEDEFAULT, CW_USEDEFAULT,
+        rc.right - rc.left, rc.bottom - rc.top,
         nullptr, nullptr, hInstance, nullptr);
+
     ShowWindow(hwnd, nCmdShow);
+    UpdateWindow(hwnd);
 
     MSG msg;
     while (GetMessageA(&msg, nullptr, 0, 0)) {
         TranslateMessage(&msg);
+        if (msg.message == WM_CHAR && msg.hwnd != g_p1NameEdit && msg.hwnd != g_p2NameEdit) {
+            HandleCharShortcut(hwnd, static_cast<char>(msg.wParam));
+        }
         DispatchMessageA(&msg);
     }
-    g_game.reset();
-    gp::GdiplusShutdown(gdiToken);
     return 0;
 }
