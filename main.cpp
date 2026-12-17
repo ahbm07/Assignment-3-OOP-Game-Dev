@@ -8,6 +8,7 @@
 #include "FiveByFiveGame.h"
 #include "ObstacleBoard.h"
 #include "ObstaclesUI.h"
+#include "SUS.h"
 #include <iostream>
 
 void play_nxo() {
@@ -67,6 +68,14 @@ void play_word_xo() {
     game.run();
 }
 
+void play_sus() {
+    auto ui = std::make_shared<bgf::SUSConsoleUI>();
+    auto board = std::make_shared<bgf::SUSBoard>();
+    auto players = ui->setup_players();
+
+    bgf::GameEngine<char> game(board, players, ui);
+    game.run();
+}
 
 int main() {
     while (true) {
@@ -79,6 +88,7 @@ int main() {
                 <<"4. Pyramid X-O\n"
                 <<"5. 5x5 X-O\n"
                 <<"6. Word X-O\n"
+                <<"7. SUS X-O\n"
             << "0. Exit\n"
             << "Choose a game: ";
 
@@ -109,6 +119,9 @@ int main() {
                 break;
             case 6:
                 play_word_xo();
+                break;
+            case 7:
+                play_sus();
                 break;
             
             default:
