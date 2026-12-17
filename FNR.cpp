@@ -13,7 +13,7 @@ namespace bgf {
         int y = move.get_y();
         char sym = move.get_symbol();
 
-        if (!in_bounds(x, y) || board[x][y] != BLANK) {
+        if (!in_bounds(x, y) || board[x][y] != BLANK || (x < 5 && board[x + 1][y] == BLANK)) {
             return false;
         }
 
@@ -82,7 +82,7 @@ namespace bgf {
 
         for (int i = 0; i < rows; ++i) {
             for (int j = 0; j < columns; ++j) {
-                if (board[i][j] == BLANK) {
+                if (board[i][j] == BLANK && (i == 5 || board[i + 1][j] != BLANK)) {
                     moves.emplace_back(i, j, symbol);
                 }
             }
@@ -90,6 +90,18 @@ namespace bgf {
         return moves;
     }
 
+    static std::vector<bgf::Move<char>> drop_moves(const bgf::Board<char>& b, char symbol) {
+        std::vector<bgf::Move<char>> moves;
+        for (int col : {3, 2, 4, 1, 5, 0, 6}) {
+            for (int row = 5; row >= 0; --row) {
+                if (b.get_cell(row, col) == ' ') {
+                    moves.emplace_back(row, col, symbol);
+                    break;
+                }
+            }
+        }
+        return moves;
+    }
 
     FNRMinimaxPlayer::FNRMinimaxPlayer(std::string name, char symbol)
         : bgf::Player<char>(std::move(name), symbol, bgf::PlayerType::AI) {
@@ -106,10 +118,11 @@ namespace bgf {
         if (sim_board.is_win(self_probe)) return 10 - depth;
         if (sim_board.is_win(opp_probe)) return depth - 10;
         if (sim_board.is_draw(self_probe)) return 0;
+        if (depth == 5) return 0; // stop looking ahead (the full game is too big)
 
         if (is_maximizing) {
             int best_score = std::numeric_limits<int>::min();
-            for (const auto& move : sim_board.get_valid_moves(this->symbol)) {
+            for (const auto& move : drop_moves(sim_board, this->symbol)) {
                 sim_board.update_board(move);
                 best_score = std::max(best_score, minimax(sim_board, depth + 1, false));
                 sim_board.undo_move(move);
@@ -118,7 +131,7 @@ namespace bgf {
         }
         else {
             int best_score = std::numeric_limits<int>::max();
-            for (const auto& move : sim_board.get_valid_moves(opponent_symbol())) {
+            for (const auto& move : drop_moves(sim_board, opponent_symbol())) {
                 sim_board.update_board(move);
                 best_score = std::min(best_score, minimax(sim_board, depth + 1, true));
                 sim_board.undo_move(move);
@@ -134,7 +147,7 @@ namespace bgf {
         std::unique_ptr<bgf::Board<char>> sim_board = board->clone();
         if (!sim_board) return std::nullopt;
 
-        std::vector<bgf::Move<char>> candidates = sim_board->get_valid_moves(this->symbol);
+        std::vector<bgf::Move<char>> candidates = drop_moves(*sim_board, this->symbol);
         if (candidates.empty()) return std::nullopt;
 
         int best_score = std::numeric_limits<int>::min();

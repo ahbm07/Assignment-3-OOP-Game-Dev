@@ -30,12 +30,10 @@ namespace bgf {
         }
         else {
             for (int i{}; i < 4; i++) {
-                int a = x + dir[i][0], b = y + dir[i][1], c = 2 * a, d = 2 * b;
-                if (in_bounds(a, b) && in_bounds(c, d) && board[a][b] == 'U' && board[c][d] == 'S') {
-                    S++;
-                }
-                if (in_bounds(-a, -b) && in_bounds(-c, -d) && board[-a][-b] == 'U' && board[-c][-d] == 'S') {
-                    S++;
+                for (int k : {1, -1}) {
+                    int a = x + k * dir[i][0], b = y + k * dir[i][1];
+                    int c = x + 2 * k * dir[i][0], d = y + 2 * k * dir[i][1];
+                    if (in_bounds(a, b) && in_bounds(c, d) && board[a][b] == 'U' && board[c][d] == 'S') S++;
                 }
             }
         }
@@ -64,6 +62,10 @@ namespace bgf {
 
     bool SUSBoard::is_draw(const bgf::Player<char>& player) const {
         return n_moves == 9 && !is_win(player);
+    }
+
+    bool SUSBoard::is_lose(const bgf::Player<char>& player) const {
+        return n_moves == 9 && (player.get_symbol() == 'S' ? U > S : S > U);
     }
 
     std::unique_ptr<bgf::Board<char>> SUSBoard::clone() const {
@@ -104,18 +106,18 @@ namespace bgf {
         if (is_maximizing) {
             int best_score = std::numeric_limits<int>::min();
             for (const auto& move : sim_board.get_valid_moves(this->symbol)) {
-                sim_board.update_board(move);
-                best_score = std::max(best_score, minimax(sim_board, depth + 1, false));
-                sim_board.undo_move(move);
+                auto next = sim_board.clone(); // copy, so the S/U scores are not carried over
+                next->update_board(move);
+                best_score = std::max(best_score, minimax(*next, depth + 1, false));
             }
             return best_score;
         }
         else {
             int best_score = std::numeric_limits<int>::max();
             for (const auto& move : sim_board.get_valid_moves(opponent_symbol())) {
-                sim_board.update_board(move);
-                best_score = std::min(best_score, minimax(sim_board, depth + 1, true));
-                sim_board.undo_move(move);
+                auto next = sim_board.clone(); // copy, so the S/U scores are not carried over
+                next->update_board(move);
+                best_score = std::min(best_score, minimax(*next, depth + 1, true));
             }
             return best_score;
         }
@@ -135,9 +137,9 @@ namespace bgf {
         std::optional<bgf::Move<char>> best_move = std::nullopt;
 
         for (const auto& move : candidates) {
-            sim_board->update_board(move);
-            int score = minimax(*sim_board, 0, false);
-            sim_board->undo_move(move);
+            auto next = sim_board->clone();
+            next->update_board(move);
+            int score = minimax(*next, 0, false);
 
             if (score > best_score) {
                 best_score = score;
