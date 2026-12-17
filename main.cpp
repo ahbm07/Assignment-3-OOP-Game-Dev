@@ -86,6 +86,15 @@ void play_obstacle_xo() {
     game.run();
 }
 
+void play_miser_xo() {
+    auto ui = std::make_shared<bgf::MiserUI>();
+    auto board = std::make_shared<bgf::MiserBoard>();
+    auto players = ui->setup_players();
+
+    bgf::GameEngine<char> game(board, players, ui);
+    game.run();
+}
+
 int main() {
     while (true) {
         std::cout << "\n==============================\n"
@@ -99,6 +108,7 @@ int main() {
                 <<"6. Word X-O\n"
                 <<"7. SUS X-O\n"
                 <<"8. Obstacles X-O\n"
+                <<"9. Miser X-0\n"
             << "0. Exit\n"
             << "Choose a game: ";
 
@@ -135,6 +145,9 @@ int main() {
                 break;
             case 8:
                 play_obstacle_xo();
+                break;
+            case 9:
+                play_miser_xo()
                 break;
             default:
                 std::cout << "Invalid choice. Try again.\n";
