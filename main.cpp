@@ -9,8 +9,10 @@
 #include "ObstacleBoard.h"
 #include "ObstaclesUI.h"
 #include "SUS.h"
+#include "FNR.h"
+#include "MiserGame.h"
+#include "DiamondGame.h"
 #include <iostream>
-
 void play_nxo() {
     auto ui = std::make_shared<bgf::NumericalUI>();
     auto board = std::make_shared<bgf::NumericalBoard>();
@@ -95,6 +97,15 @@ void play_miser_xo() {
     game.run();
 }
 
+void play_fnr() {
+    auto ui = std::make_shared<bgf::FNRConsoleUI>();
+    auto board = std::make_shared<bgf::FNRBoard>();
+    auto players = ui->setup_players();
+
+    bgf::GameEngine<char> game(board, players, ui);
+    game.run();
+}
+
 int main() {
     while (true) {
         std::cout << "\n==============================\n"
@@ -109,6 +120,7 @@ int main() {
                 <<"7. SUS X-O\n"
                 <<"8. Obstacles X-O\n"
                 <<"9. Miser X-0\n"
+                <<"10. FNR X-O\n"
             << "0. Exit\n"
             << "Choose a game: ";
 
@@ -148,6 +160,9 @@ int main() {
                 break;
             case 9:
                 play_miser_xo()
+                break;
+            case 10:
+                play_fnr()
                 break;
             default:
                 std::cout << "Invalid choice. Try again.\n";
