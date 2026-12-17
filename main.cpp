@@ -77,6 +77,15 @@ void play_sus() {
     game.run();
 }
 
+void play_obstacle_xo() {
+    auto ui = std::make_shared<ObstaclesUI>();
+    auto board = std::make_shared<bgf::ObstacleBoard>();
+    auto players = ui->setup_players();
+
+    bgf::GameEngine<char> game(board, players, ui);
+    game.run();
+}
+
 int main() {
     while (true) {
         std::cout << "\n==============================\n"
@@ -89,6 +98,7 @@ int main() {
                 <<"5. 5x5 X-O\n"
                 <<"6. Word X-O\n"
                 <<"7. SUS X-O\n"
+                <<"8. Obstacles X-O\n"
             << "0. Exit\n"
             << "Choose a game: ";
 
@@ -123,7 +133,9 @@ int main() {
             case 7:
                 play_sus();
                 break;
-            
+            case 8:
+                play_obstacle_xo();
+                break;
             default:
                 std::cout << "Invalid choice. Try again.\n";
                 break;
